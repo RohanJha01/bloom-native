@@ -24,12 +24,17 @@ use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice, IDCompositionDevice, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
-    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_MEDIUM,
-    DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
-    DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWriteCreateFactory, IDWriteFactory, IDWriteFactory5, IDWriteFontCollection,
+    IDWriteFontCollection1, IDWriteFontSetBuilder1, IDWriteInMemoryFontFileLoader,
+    IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_REGULAR,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
+
+const INTER_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
+const INTER_MEDIUM: &[u8] = include_bytes!("../../assets/fonts/Inter-Medium.ttf");
+const INTER_SEMIBOLD: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
 };
@@ -70,6 +75,55 @@ pub struct TextFormats {
     pub heading: IDWriteTextFormat,
     pub metric_big: IDWriteTextFormat,
     pub metric_compact: IDWriteTextFormat,
+    _font_collection: Option<IDWriteFontCollection>,
+    _font_loader: Option<(IDWriteFactory5, IDWriteInMemoryFontFileLoader)>,
+}
+
+impl Drop for TextFormats {
+    fn drop(&mut self) {
+        if let Some((factory5, loader)) = self._font_loader.take() {
+            unsafe {
+                let _ = factory5.UnregisterFontFileLoader(&loader);
+            }
+        }
+    }
+}
+
+fn load_bundled_inter(
+    factory: &IDWriteFactory,
+) -> Result<(
+    IDWriteFactory5,
+    IDWriteInMemoryFontFileLoader,
+    IDWriteFontCollection,
+)> {
+    unsafe {
+        let factory5: IDWriteFactory5 = factory.cast()?;
+        let loader: IDWriteInMemoryFontFileLoader = factory5.CreateInMemoryFontFileLoader()?;
+        factory5.RegisterFontFileLoader(&loader)?;
+        let result = (|| -> Result<IDWriteFontCollection> {
+            let builder: IDWriteFontSetBuilder1 = factory5.CreateFontSetBuilder()?;
+            for bytes in [INTER_REGULAR, INTER_MEDIUM, INTER_SEMIBOLD] {
+                let file = loader.CreateInMemoryFontFileReference(
+                    &factory5,
+                    bytes.as_ptr().cast(),
+                    bytes.len() as u32,
+                    None,
+                )?;
+                builder.AddFontFile(&file)?;
+            }
+            let font_set = builder.CreateFontSet()?;
+            let col1: IDWriteFontCollection1 =
+                factory5.CreateFontCollectionFromFontSet(&font_set)?;
+            col1.cast()
+        })();
+        match result {
+            Ok(col) => Ok((factory5, loader, col)),
+            Err(err) => {
+                let _ = factory5.UnregisterFontFileLoader(&loader);
+                Err(err)
+            }
+        }
+    }
 }
 
 fn pick_ui_font_family(factory: &IDWriteFactory) -> windows::core::PCWSTR {
@@ -101,6 +155,7 @@ fn pick_ui_font_family(factory: &IDWriteFactory) -> windows::core::PCWSTR {
 impl TextFormats {
     fn make(
         factory: &IDWriteFactory,
+        collection: Option<&IDWriteFontCollection>,
         family: windows::core::PCWSTR,
         size: f32,
         weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
@@ -109,7 +164,7 @@ impl TextFormats {
         unsafe {
             let fmt = factory.CreateTextFormat(
                 family,
-                None,
+                collection,
                 weight,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
@@ -124,10 +179,15 @@ impl TextFormats {
     }
 
     pub fn new(factory: &IDWriteFactory) -> Result<Self> {
-        let fam = pick_ui_font_family(factory);
+        let (font_loader, font_collection, fam) = match load_bundled_inter(factory) {
+            Ok((f5, loader, col)) => (Some((f5, loader)), Some(col), w!("Inter")),
+            Err(_) => (None, None, pick_ui_font_family(factory)),
+        };
+        let col = font_collection.as_ref();
         Ok(Self {
             clock: Self::make(
                 factory,
+                col,
                 fam,
                 13.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
@@ -135,6 +195,7 @@ impl TextFormats {
             )?,
             stat: Self::make(
                 factory,
+                col,
                 fam,
                 11.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
@@ -142,6 +203,7 @@ impl TextFormats {
             )?,
             stat_right: Self::make(
                 factory,
+                col,
                 fam,
                 11.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
@@ -149,6 +211,7 @@ impl TextFormats {
             )?,
             tile_title: Self::make(
                 factory,
+                col,
                 fam,
                 11.5,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -156,6 +219,7 @@ impl TextFormats {
             )?,
             tile_sub: Self::make(
                 factory,
+                col,
                 fam,
                 9.5,
                 DWRITE_FONT_WEIGHT_MEDIUM,
@@ -163,6 +227,7 @@ impl TextFormats {
             )?,
             cc_title: Self::make(
                 factory,
+                col,
                 fam,
                 9.5,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -170,6 +235,7 @@ impl TextFormats {
             )?,
             cc_sub: Self::make(
                 factory,
+                col,
                 fam,
                 8.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
@@ -177,6 +243,7 @@ impl TextFormats {
             )?,
             slider_label: Self::make(
                 factory,
+                col,
                 fam,
                 9.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -184,6 +251,7 @@ impl TextFormats {
             )?,
             slider_val: Self::make(
                 factory,
+                col,
                 fam,
                 9.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -191,6 +259,7 @@ impl TextFormats {
             )?,
             cal_month: Self::make(
                 factory,
+                col,
                 fam,
                 13.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -198,6 +267,7 @@ impl TextFormats {
             )?,
             cal_dow: Self::make(
                 factory,
+                col,
                 fam,
                 9.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -205,6 +275,7 @@ impl TextFormats {
             )?,
             cal_day: Self::make(
                 factory,
+                col,
                 fam,
                 10.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
@@ -212,6 +283,7 @@ impl TextFormats {
             )?,
             timer_hint: Self::make(
                 factory,
+                col,
                 fam,
                 10.0,
                 DWRITE_FONT_WEIGHT_REGULAR,
@@ -219,6 +291,7 @@ impl TextFormats {
             )?,
             timer_big: Self::make(
                 factory,
+                col,
                 fam,
                 36.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -226,6 +299,7 @@ impl TextFormats {
             )?,
             button_bold: Self::make(
                 factory,
+                col,
                 fam,
                 12.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -233,6 +307,7 @@ impl TextFormats {
             )?,
             preset: Self::make(
                 factory,
+                col,
                 fam,
                 10.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -240,6 +315,7 @@ impl TextFormats {
             )?,
             agent_status: Self::make(
                 factory,
+                col,
                 fam,
                 12.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -247,6 +323,7 @@ impl TextFormats {
             )?,
             agent_elapsed: Self::make(
                 factory,
+                col,
                 fam,
                 12.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
@@ -254,6 +331,7 @@ impl TextFormats {
             )?,
             media_title: Self::make(
                 factory,
+                col,
                 fam,
                 12.5,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -261,6 +339,7 @@ impl TextFormats {
             )?,
             media_sub: Self::make(
                 factory,
+                col,
                 fam,
                 11.0,
                 DWRITE_FONT_WEIGHT_REGULAR,
@@ -268,6 +347,7 @@ impl TextFormats {
             )?,
             small: Self::make(
                 factory,
+                col,
                 fam,
                 10.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
@@ -275,6 +355,7 @@ impl TextFormats {
             )?,
             small_center: Self::make(
                 factory,
+                col,
                 fam,
                 10.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
@@ -282,6 +363,7 @@ impl TextFormats {
             )?,
             small_right: Self::make(
                 factory,
+                col,
                 fam,
                 10.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
@@ -289,6 +371,7 @@ impl TextFormats {
             )?,
             heading: Self::make(
                 factory,
+                col,
                 fam,
                 12.5,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -296,6 +379,7 @@ impl TextFormats {
             )?,
             metric_big: Self::make(
                 factory,
+                col,
                 fam,
                 20.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -303,11 +387,14 @@ impl TextFormats {
             )?,
             metric_compact: Self::make(
                 factory,
+                col,
                 fam,
                 15.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
+            _font_collection: font_collection,
+            _font_loader: font_loader,
         })
     }
 }
@@ -750,4 +837,30 @@ fn create_low_power_device(
 fn utf16_null_terminated_to_string(buf: &[u16]) -> String {
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     String::from_utf16_lossy(&buf[..len])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bundled_inter_loads_into_directwrite() {
+        let factory: IDWriteFactory =
+            unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).expect("dwrite factory") };
+        let formats = TextFormats::new(&factory).expect("text formats");
+        let col = formats
+            ._font_collection
+            .as_ref()
+            .expect("bundled Inter font collection must load");
+        let mut idx = 0u32;
+        let mut exists = windows::core::BOOL(0);
+        unsafe {
+            col.FindFamilyName(w!("Inter"), &mut idx, &mut exists)
+                .expect("FindFamilyName");
+        }
+        assert!(
+            exists.as_bool(),
+            "Inter family must exist in bundled collection"
+        );
+    }
 }
