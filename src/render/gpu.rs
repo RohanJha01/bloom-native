@@ -27,8 +27,9 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
     DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_NEAR,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_WORD_WRAPPING_NO_WRAP, DWRITE_WORD_WRAPPING_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -49,6 +50,7 @@ pub struct TextFormats {
     pub stat_right: IDWriteTextFormat,
     pub tile_title: IDWriteTextFormat,
     pub tile_sub: IDWriteTextFormat,
+    pub toast_body: IDWriteTextFormat,
     pub slider_label: IDWriteTextFormat,
     pub slider_val: IDWriteTextFormat,
     pub cal_month: IDWriteTextFormat,
@@ -123,6 +125,21 @@ impl TextFormats {
                 DWRITE_FONT_WEIGHT_REGULAR,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
+            toast_body: unsafe {
+                let f = factory.CreateTextFormat(
+                    w!("Segoe UI"),
+                    None,
+                    DWRITE_FONT_WEIGHT_REGULAR,
+                    DWRITE_FONT_STYLE_NORMAL,
+                    DWRITE_FONT_STRETCH_NORMAL,
+                    10.8,
+                    w!("en-us"),
+                )?;
+                f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
+                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+                f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+                f
+            },
             slider_label: Self::make(
                 factory,
                 11.5,

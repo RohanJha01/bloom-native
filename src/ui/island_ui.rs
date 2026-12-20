@@ -55,8 +55,10 @@ const COLLAPSED_AGENT_WIDTH: f32 = 232.0;
 const COLLAPSED_HOVER_WIDTH: f32 = 166.0;
 const COLLAPSED_RADIUS: f32 = 18.0;
 
-const AGENT_TOAST_WIDTH: f32 = 316.0;
-const AGENT_TOAST_HEIGHT: f32 = 66.0;
+const AGENT_TOAST_SHORT_WIDTH: f32 = 304.0;
+const AGENT_TOAST_SHORT_HEIGHT: f32 = 62.0;
+const AGENT_TOAST_WIDTH: f32 = 372.0;
+const AGENT_TOAST_HEIGHT: f32 = 74.0;
 const AGENT_TOAST_RADIUS: f32 = 22.0;
 
 const CC_WIDTH: f32 = 412.0;
@@ -271,6 +273,7 @@ pub struct IslandUi {
     // AI agent alerts
     agents: AgentTracker,
     agent_phase: f32,
+    toast_scroll_time: f32,
 
     // Pomodoro timer
     timer_preset_min: u32,
@@ -368,6 +371,7 @@ impl IslandUi {
             low_battery_peeked: false,
             agents: AgentTracker::default(),
             agent_phase: 0.0,
+            toast_scroll_time: 0.0,
             timer_preset_min: 25,
             timer_remaining_secs: 25 * 60,
             timer_running: false,
@@ -602,9 +606,14 @@ impl IslandUi {
     }
 
     pub fn is_agent_animating(&self) -> bool {
-        !self.is_hidden()
-            && !self.expanded
-            && self.active_agent().is_some_and(|a| a.state.is_live())
+        if self.is_hidden() || self.expanded {
+            return false;
+        }
+        match self.active_agent() {
+            Some(a) if a.state.is_live() => true,
+            Some(a) if a.state.is_toast() && a.message.chars().count() > 80 => true,
+            _ => false,
+        }
     }
 
     pub fn next_agent_expiry_ms(&self) -> Option<u32> {
@@ -796,6 +805,9 @@ impl IslandUi {
             | BackendEvent::HudEdgeHover { .. }
             | BackendEvent::SettingsFileChanged => false,
             BackendEvent::AgentAlert(ev) => {
+                if ev.state.is_toast() {
+                    self.toast_scroll_time = 0.0;
+                }
                 self.agents.apply(ev);
                 self.apply_targets();
                 self.settings.agent_alerts_enabled
@@ -1049,12 +1061,21 @@ impl IslandUi {
             )
         } else if let Some(agent) = self.active_agent() {
             if agent.state.is_toast() {
-                (
-                    AGENT_TOAST_WIDTH,
-                    AGENT_TOAST_HEIGHT,
-                    AGENT_TOAST_RADIUS,
-                    self.palette.expanded_alpha,
-                )
+                if agent.message.chars().count() > 48 {
+                    (
+                        AGENT_TOAST_WIDTH,
+                        AGENT_TOAST_HEIGHT,
+                        AGENT_TOAST_RADIUS,
+                        self.palette.expanded_alpha,
+                    )
+                } else {
+                    (
+                        AGENT_TOAST_SHORT_WIDTH,
+                        AGENT_TOAST_SHORT_HEIGHT,
+                        AGENT_TOAST_RADIUS,
+                        self.palette.expanded_alpha,
+                    )
+                }
             } else {
                 (
                     COLLAPSED_AGENT_WIDTH,
@@ -1134,8 +1155,12 @@ impl IslandUi {
         for i in 0..5 {
             self.vis_bars[i] += (self.vis_target[i] - self.vis_bars[i]) * blend;
         }
-        if self.active_agent().is_some_and(|a| a.state.is_live()) {
-            self.agent_phase = (self.agent_phase + dt_secs * 5.2) % std::f32::consts::TAU;
+        if let Some(agent) = self.active_agent() {
+            if agent.state.is_live() {
+                self.agent_phase = (self.agent_phase + dt_secs * 5.2) % std::f32::consts::TAU;
+            } else if agent.state.is_toast() && agent.message.chars().count() > 80 {
+                self.toast_scroll_time += dt_secs;
+            }
         }
         active
     }
@@ -2355,19 +2380,36 @@ impl IslandUi {
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
+                    let body_clip = D2D_RECT_F {
+                        left: lx + 56.0,
+                        top: 34.0,
+                        right: rx - 34.0,
+                        bottom: 66.0,
+                    };
+                    let extra_lines = (sub_str.chars().count().saturating_sub(80) as f32 / 44.0)
+                        .ceil()
+                        .clamp(0.0, 6.0);
+                    let max_scroll = extra_lines * 15.0;
+                    let scroll_y = if max_scroll > 0.0 && self.toast_scroll_time > 1.2 {
+                        ((self.toast_scroll_time - 1.2) * 18.0).min(max_scroll)
+                    } else {
+                        0.0
+                    };
+                    ctx.PushAxisAlignedClip(&body_clip, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
                     ctx.DrawText(
                         &to_utf16(&sub_str),
-                        &tf.tile_sub,
+                        &tf.toast_body,
                         &D2D_RECT_F {
-                            left: lx + 56.0,
-                            top: 33.0,
-                            right: rx - 34.0,
-                            bottom: 51.0,
+                            left: body_clip.left,
+                            top: body_clip.top - scroll_y,
+                            right: body_clip.right,
+                            bottom: body_clip.bottom + max_scroll + 24.0,
                         },
                         &muted,
                         D2D1_DRAW_TEXT_OPTIONS_CLIP,
                         DWRITE_MEASURING_MODE_NATURAL,
                     );
+                    ctx.PopAxisAlignedClip();
 
                     let x_hovered = self.hovered_hit == Some(HitId::AgentDismiss);
                     if x_hovered {
@@ -5297,8 +5339,8 @@ mod tests {
         ));
         assert!(!ui.is_agent_animating());
         let (w_toast, h_toast, _, _) = ui.target_dims();
-        assert_eq!(w_toast, AGENT_TOAST_WIDTH);
-        assert_eq!(h_toast, AGENT_TOAST_HEIGHT);
+        assert_eq!(w_toast, AGENT_TOAST_SHORT_WIDTH);
+        assert_eq!(h_toast, AGENT_TOAST_SHORT_HEIGHT);
 
         assert!(ui.agents.dismiss_primary());
         assert!(ui.active_agent().is_none());

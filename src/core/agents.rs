@@ -153,10 +153,10 @@ impl AgentTracker {
         }
         let now = Instant::now();
         let ttl = match ev.state {
-            AgentState::Thinking | AgentState::Working => Duration::from_secs(120),
+            AgentState::Thinking | AgentState::Working => Duration::from_secs(45),
             AgentState::Waiting => Duration::from_secs(60),
-            AgentState::Done => Duration::from_secs(5),
-            AgentState::Error => Duration::from_secs(6),
+            AgentState::Done => Duration::from_secs(10),
+            AgentState::Error => Duration::from_secs(10),
             AgentState::Idle => return,
         };
         if let Some(existing) = self
@@ -235,6 +235,56 @@ fn path_basename(path: &str) -> String {
         .to_string()
 }
 
+fn short_preview(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        let mapped = match ch {
+            '\r' | '\n' | '\t' => ' ',
+            '`' | '*' => continue,
+            c => c,
+        };
+        if mapped.is_whitespace() {
+            if !out.is_empty() && !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(mapped);
+            prev_space = false;
+        }
+        if out.chars().count() >= max_chars {
+            break;
+        }
+    }
+    let trimmed = out.trim().to_string();
+    if raw.chars().count() > max_chars && !trimmed.is_empty() {
+        format!("{}…", trimmed.trim_end_matches('…'))
+    } else {
+        trimmed
+    }
+}
+
+fn first_preview(
+    obj: &serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+    max_chars: usize,
+) -> Option<String> {
+    for &k in keys {
+        if let Some(s) = obj
+            .get(k)
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            let p = short_preview(s, max_chars);
+            if !p.is_empty() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
 fn friendly_tool_label(name: &str) -> String {
     let lower = name.trim().to_ascii_lowercase();
     match lower.as_str() {
@@ -274,7 +324,11 @@ pub fn parse_incoming_json(body: &str) -> Option<AgentAlertEvent> {
             .unwrap_or_default();
 
         let (state, message) = match ev_name {
-            "PreInvocation" => (AgentState::Thinking, "Thinking…".to_string()),
+            "PreInvocation" => {
+                let msg = first_preview(obj, &["lastUserInput"], 52)
+                    .unwrap_or_else(|| "Thinking…".to_string());
+                (AgentState::Thinking, msg)
+            }
             "PreToolUse" => {
                 let tool_name = obj
                     .get("toolCall")
@@ -284,17 +338,21 @@ pub fn parse_incoming_json(body: &str) -> Option<AgentAlertEvent> {
                 (AgentState::Working, friendly_tool_label(tool_name))
             }
             "PostToolUse" => {
-                if let Some(err) = obj
-                    .get("error")
-                    .and_then(|x| x.as_str())
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    (AgentState::Error, err.trim().to_string())
+                if let Some(err) = first_preview(obj, &["error"], 72) {
+                    (AgentState::Error, err)
                 } else {
                     (AgentState::Thinking, "Thinking…".to_string())
                 }
             }
-            "Stop" => (AgentState::Done, "Finished turn".to_string()),
+            "Stop" => {
+                let msg = first_preview(
+                    obj,
+                    &["response", "lastAssistantMessage", "message", "summary"],
+                    140,
+                )
+                .unwrap_or_else(|| "Finished turn".to_string());
+                (AgentState::Done, msg)
+            }
             "SessionStart" => (AgentState::Idle, String::new()),
             _ => return None,
         };
@@ -322,21 +380,26 @@ pub fn parse_incoming_json(body: &str) -> Option<AgentAlertEvent> {
             .unwrap_or_default();
 
         let (state, message) = match ev_name {
-            "UserPromptSubmit" => (AgentState::Thinking, "Thinking…".to_string()),
+            "UserPromptSubmit" => {
+                let msg =
+                    first_preview(obj, &["prompt"], 52).unwrap_or_else(|| "Thinking…".to_string());
+                (AgentState::Thinking, msg)
+            }
             "PreToolUse" => {
                 let tool_name = obj.get("tool_name").and_then(|x| x.as_str()).unwrap_or("");
                 (AgentState::Working, friendly_tool_label(tool_name))
             }
             "PostToolUse" => (AgentState::Thinking, "Thinking…".to_string()),
             "Notification" | "PermissionRequest" => {
-                let msg = obj
-                    .get("message")
-                    .and_then(|x| x.as_str())
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or("Needs approval");
-                (AgentState::Waiting, msg.trim().to_string())
+                let msg = first_preview(obj, &["message"], 72)
+                    .unwrap_or_else(|| "Needs approval".to_string());
+                (AgentState::Waiting, msg)
             }
-            "Stop" | "SubagentStop" => (AgentState::Done, "Finished turn".to_string()),
+            "Stop" | "SubagentStop" => {
+                let msg = first_preview(obj, &["last_assistant_message", "message", "summary"], 72)
+                    .unwrap_or_else(|| "Finished turn".to_string());
+                (AgentState::Done, msg)
+            }
             "SessionEnd" => (AgentState::Idle, String::new()),
             _ => return None,
         };
