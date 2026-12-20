@@ -135,8 +135,18 @@ pub struct AgentSession {
     pub session_id: String,
     pub title: String,
     pub message: String,
+    pub started_at: Instant,
     pub updated_at: Instant,
+    pub ended_at: Option<Instant>,
     pub expires_at: Option<Instant>,
+}
+
+impl AgentSession {
+    pub fn format_elapsed(&self, now: Instant) -> String {
+        let end = self.ended_at.unwrap_or(now);
+        let secs = end.saturating_duration_since(self.started_at).as_secs();
+        format!("{}:{:02}", secs / 60, secs % 60)
+    }
 }
 
 #[derive(Default)]
@@ -153,23 +163,36 @@ impl AgentTracker {
         }
         let now = Instant::now();
         let ttl = match ev.state {
-            AgentState::Thinking | AgentState::Working => Duration::from_secs(120),
+            AgentState::Thinking | AgentState::Working => Duration::from_secs(60),
             AgentState::Waiting => Duration::from_secs(60),
-            AgentState::Done => Duration::from_secs(5),
-            AgentState::Error => Duration::from_secs(6),
+            AgentState::Done => Duration::from_secs(4),
+            AgentState::Error => Duration::from_secs(5),
             AgentState::Idle => return,
+        };
+        let ended_at = if matches!(ev.state, AgentState::Done | AgentState::Error) {
+            Some(now)
+        } else {
+            None
         };
         if let Some(existing) = self
             .sessions
             .iter_mut()
             .find(|s| s.agent == ev.agent && s.session_id == ev.session_id)
         {
+            let continuing = matches!(
+                existing.state,
+                AgentState::Thinking | AgentState::Working | AgentState::Waiting
+            );
+            if !continuing {
+                existing.started_at = now;
+            }
             existing.state = ev.state;
             if !ev.title.is_empty() {
                 existing.title = ev.title;
             }
             existing.message = ev.message;
             existing.updated_at = now;
+            existing.ended_at = ended_at;
             existing.expires_at = Some(now + ttl);
         } else {
             self.sessions.push(AgentSession {
@@ -178,7 +201,9 @@ impl AgentTracker {
                 session_id: ev.session_id,
                 title: ev.title,
                 message: ev.message,
+                started_at: now,
                 updated_at: now,
+                ended_at,
                 expires_at: Some(now + ttl),
             });
         }
@@ -212,6 +237,19 @@ impl AgentTracker {
         self.primary_index().map(|i| &self.sessions[i])
     }
 
+    pub fn sessions(&self) -> &[AgentSession] {
+        &self.sessions
+    }
+
+    pub fn dismiss_session(&mut self, index: usize) -> bool {
+        if index < self.sessions.len() {
+            self.sessions.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn active_count(&self) -> usize {
         self.sessions.len()
     }
@@ -238,13 +276,11 @@ fn path_basename(path: &str) -> String {
 fn friendly_tool_label(name: &str) -> String {
     let lower = name.trim().to_ascii_lowercase();
     match lower.as_str() {
-        "run_command" | "bash" | "shell" | "powershell" => "Running command…".to_string(),
-        "read_file" | "view_file" | "read" => "Reading files…".to_string(),
-        "edit_file" | "write_file" | "edit" | "write" | "multiedit" => "Editing files…".to_string(),
-        "search_web" | "web_search" | "webfetch" => "Searching web…".to_string(),
-        "grep" | "glob" | "search" => "Searching code…".to_string(),
-        _ if lower.is_empty() => "Working…".to_string(),
-        _ => format!("Using {}…", name.trim()),
+        "run_command" | "bash" | "shell" | "powershell" => "Running".to_string(),
+        "read_file" | "view_file" | "read" | "grep" | "glob" | "search" => "Reading".to_string(),
+        "edit_file" | "write_file" | "edit" | "write" | "multiedit" => "Editing".to_string(),
+        "search_web" | "web_search" | "webfetch" => "Searching".to_string(),
+        _ => "Working".to_string(),
     }
 }
 
@@ -274,7 +310,7 @@ pub fn parse_incoming_json(body: &str) -> Option<AgentAlertEvent> {
             .unwrap_or_default();
 
         let (state, message) = match ev_name {
-            "PreInvocation" => (AgentState::Thinking, "Thinking…".to_string()),
+            "PreInvocation" => (AgentState::Thinking, "Thinking".to_string()),
             "PreToolUse" => {
                 let tool_name = obj
                     .get("toolCall")
@@ -291,10 +327,10 @@ pub fn parse_incoming_json(body: &str) -> Option<AgentAlertEvent> {
                 {
                     (AgentState::Error, err.trim().to_string())
                 } else {
-                    (AgentState::Thinking, "Thinking…".to_string())
+                    (AgentState::Thinking, "Thinking".to_string())
                 }
             }
-            "Stop" => (AgentState::Done, "Finished turn".to_string()),
+            "Stop" => (AgentState::Done, "Done".to_string()),
             "SessionStart" => (AgentState::Idle, String::new()),
             _ => return None,
         };
@@ -322,12 +358,12 @@ pub fn parse_incoming_json(body: &str) -> Option<AgentAlertEvent> {
             .unwrap_or_default();
 
         let (state, message) = match ev_name {
-            "UserPromptSubmit" => (AgentState::Thinking, "Thinking…".to_string()),
+            "UserPromptSubmit" => (AgentState::Thinking, "Thinking".to_string()),
             "PreToolUse" => {
                 let tool_name = obj.get("tool_name").and_then(|x| x.as_str()).unwrap_or("");
                 (AgentState::Working, friendly_tool_label(tool_name))
             }
-            "PostToolUse" => (AgentState::Thinking, "Thinking…".to_string()),
+            "PostToolUse" => (AgentState::Thinking, "Thinking".to_string()),
             "Notification" | "PermissionRequest" => {
                 let msg = obj
                     .get("message")
@@ -336,7 +372,7 @@ pub fn parse_incoming_json(body: &str) -> Option<AgentAlertEvent> {
                     .unwrap_or("Needs approval");
                 (AgentState::Waiting, msg.trim().to_string())
             }
-            "Stop" | "SubagentStop" => (AgentState::Done, "Finished turn".to_string()),
+            "Stop" | "SubagentStop" => (AgentState::Done, "Done".to_string()),
             "SessionEnd" => (AgentState::Idle, String::new()),
             _ => return None,
         };
@@ -517,7 +553,7 @@ mod tests {
         let raw_tool = r#"{"hookEventName":"PreToolUse","conversationId":"abc","toolCall":{"name":"run_command"}}"#;
         let ev = parse_incoming_json(raw_tool).unwrap();
         assert_eq!(ev.state, AgentState::Working);
-        assert_eq!(ev.message, "Running command…");
+        assert_eq!(ev.message, "Running");
 
         let raw_stop = r#"{"hookEventName":"Stop","conversationId":"abc"}"#;
         let ev = parse_incoming_json(raw_stop).unwrap();
@@ -537,7 +573,7 @@ mod tests {
         assert_eq!(ev.agent, AgentKind::Claude);
         assert_eq!(ev.state, AgentState::Working);
         assert_eq!(ev.title, "app");
-        assert_eq!(ev.message, "Editing files…");
+        assert_eq!(ev.message, "Editing");
 
         let wait =
             r#"{"hook_event_name":"PermissionRequest","session_id":"s1","message":"Allow bash?"}"#;

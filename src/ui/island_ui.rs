@@ -49,39 +49,45 @@ pub const FLARE_WIDTH_DIP: f32 = 13.0;
 
 const COLLAPSED_WIDTH: f32 = 140.0;
 const COLLAPSED_HEIGHT: f32 = 36.0;
-const COLLAPSED_MEDIA_WIDTH: f32 = 212.0;
+const COLLAPSED_MEDIA_WIDTH: f32 = 200.0;
 const COLLAPSED_TIMER_WIDTH: f32 = 198.0;
-const COLLAPSED_AGENT_WIDTH: f32 = 232.0;
+const COLLAPSED_AGENT_WIDTH: f32 = 240.0;
 const COLLAPSED_HOVER_WIDTH: f32 = 166.0;
 const COLLAPSED_RADIUS: f32 = 18.0;
 
-const AGENT_TOAST_WIDTH: f32 = 316.0;
-const AGENT_TOAST_HEIGHT: f32 = 66.0;
-const AGENT_TOAST_RADIUS: f32 = 22.0;
+const AGENT_SESSIONS_WIDTH: f32 = 400.0;
+const AGENT_SESSION_ROW_HEIGHT: f32 = 42.0;
+const AGENT_SESSIONS_MAX_ROWS: usize = 4;
+const AGENT_SESSIONS_CHROME: f32 = 11.0;
+const AGENT_SESSIONS_RADIUS: f32 = 18.0;
 
-const CC_WIDTH: f32 = 412.0;
-const CC_HEIGHT: f32 = 270.0;
-const CC_RADIUS: f32 = 22.0;
+const AGENT_READY_RGB: (f32, f32, f32) = (0.557, 0.878, 0.769); // #8ee0c4
+const AGENT_ATTN_RGB: (f32, f32, f32) = (0.914, 0.722, 0.451); // #e9b873
+const AGENT_ERROR_RGB: (f32, f32, f32) = (0.937, 0.573, 0.573); // #ef9292
+const AGENT_WORKING_RGB: (f32, f32, f32) = (0.682, 0.722, 0.784); // #aeb8c8
+
+const CC_WIDTH: f32 = 375.0;
+const CC_HEIGHT: f32 = 230.0;
+const CC_RADIUS: f32 = 18.0;
 
 const CAL_WIDTH: f32 = 480.0;
-const CAL_HEIGHT: f32 = 286.0;
 const CAL_RADIUS: f32 = 28.0;
 
-const SYS_WIDTH: f32 = 412.0;
-const SYS_HEIGHT: f32 = 248.0;
-const SYS_RADIUS: f32 = 22.0;
+const SYS_WIDTH: f32 = 360.0;
+const SYS_HEIGHT: f32 = 236.0;
+const SYS_RADIUS: f32 = 18.0;
 
-const DEV_WIDTH: f32 = 412.0;
-const DEV_HEIGHT: f32 = 264.0;
-const DEV_RADIUS: f32 = 22.0;
+const DEV_WIDTH: f32 = 350.0;
+const DEV_HEIGHT: f32 = 240.0;
+const DEV_RADIUS: f32 = 18.0;
 
-const MEDIA_WIDTH: f32 = 412.0;
-const MEDIA_HEIGHT: f32 = 190.0;
-const MEDIA_RADIUS: f32 = 22.0;
+const MEDIA_WIDTH: f32 = 340.0;
+const MEDIA_HEIGHT: f32 = 136.0;
+const MEDIA_RADIUS: f32 = 18.0;
 
-const SUB_WIDTH: f32 = 412.0;
-const SUB_HEIGHT: f32 = 304.0;
-const SUB_RADIUS: f32 = 24.0;
+const SUB_WIDTH: f32 = 375.0;
+const SUB_HEIGHT: f32 = 300.0;
+const SUB_RADIUS: f32 = 18.0;
 
 const HIDDEN_SLIDE_Y: f32 = -46.0;
 const SETTLED_MARGIN_X_DIP: f32 = 6.0;
@@ -94,6 +100,7 @@ pub enum ViewMode {
     Panel(PanelKind),
     WifiSub,
     BluetoothSub,
+    AgentSessions,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -192,7 +199,7 @@ enum HitId {
     BtConnectBtn(usize),
     BtForgetBtn(usize),
     StatusWidget(StatusWidget),
-    AgentDismiss,
+    AgentSessionDismiss(usize),
     PillBody,
 }
 
@@ -602,9 +609,14 @@ impl IslandUi {
     }
 
     pub fn is_agent_animating(&self) -> bool {
-        !self.is_hidden()
-            && !self.expanded
-            && self.active_agent().is_some_and(|a| a.state.is_live())
+        if self.is_hidden() {
+            return false;
+        }
+        if self.expanded {
+            return self.view == ViewMode::AgentSessions
+                && self.agents.sessions().iter().any(|s| s.state.is_live());
+        }
+        self.active_agent().is_some_and(|a| a.state.is_live())
     }
 
     pub fn next_agent_expiry_ms(&self) -> Option<u32> {
@@ -618,13 +630,12 @@ impl IslandUi {
     pub fn prune_agents(&mut self) -> bool {
         let changed = self.agents.prune();
         if changed {
+            if self.view == ViewMode::AgentSessions && self.agents.sessions().is_empty() {
+                self.expanded = false;
+            }
             self.apply_targets();
         }
         changed
-    }
-
-    fn is_agent_toast_active(&self) -> bool {
-        !self.expanded && !self.hovered && self.active_agent().is_some_and(|a| a.state.is_toast())
     }
 
     pub fn should_be_visible(&self) -> bool {
@@ -1013,17 +1024,45 @@ impl IslandUi {
         }
     }
 
+    fn calendar_panel_height(&self) -> f32 {
+        112.0
+            + calendar_rows(
+                self.cal_year,
+                self.cal_month,
+                self.settings.calendar_monday_first,
+            ) as f32
+                * 30.0
+    }
+
     fn target_dims(&self) -> (f32, f32, f32, f32) {
+        let clock_24h_trim = if self.settings.time_format_24h {
+            16.0
+        } else {
+            0.0
+        };
         if self.expanded {
             let (w, h, r) = match self.view {
                 ViewMode::Panel(PanelKind::CommandCenter) => (CC_WIDTH, CC_HEIGHT, CC_RADIUS),
-                ViewMode::Panel(PanelKind::Calendar) => (CAL_WIDTH, CAL_HEIGHT, CAL_RADIUS),
+                ViewMode::Panel(PanelKind::Calendar) => {
+                    (CAL_WIDTH, self.calendar_panel_height(), CAL_RADIUS)
+                }
                 ViewMode::Panel(PanelKind::System) => (SYS_WIDTH, SYS_HEIGHT, SYS_RADIUS),
                 ViewMode::Panel(PanelKind::Devices) => (DEV_WIDTH, DEV_HEIGHT, DEV_RADIUS),
                 ViewMode::Panel(PanelKind::Media) => (MEDIA_WIDTH, MEDIA_HEIGHT, MEDIA_RADIUS),
                 ViewMode::WifiSub | ViewMode::BluetoothSub => (SUB_WIDTH, SUB_HEIGHT, SUB_RADIUS),
+                ViewMode::AgentSessions => {
+                    let rows = self
+                        .agents
+                        .sessions()
+                        .len()
+                        .clamp(1, AGENT_SESSIONS_MAX_ROWS);
+                    let h = COLLAPSED_HEIGHT
+                        + AGENT_SESSIONS_CHROME
+                        + rows as f32 * AGENT_SESSION_ROW_HEIGHT;
+                    (AGENT_SESSIONS_WIDTH, h, AGENT_SESSIONS_RADIUS)
+                }
             };
-            (w, h, r, self.palette.expanded_alpha)
+            (w, h, r, 1.0)
         } else if self.hovered {
             let side_w = |left_side: bool| -> f32 {
                 let ws = self.visible_widgets(left_side);
@@ -1037,52 +1076,43 @@ impl IslandUi {
             };
             let max_side_w = side_w(true).max(side_w(false));
             let hover_w = if max_side_w > 0.0 {
-                (max_side_w * 2.0 + 118.0).clamp(210.0, 430.0)
+                (max_side_w * 2.0 + 118.0 - clock_24h_trim).clamp(210.0, 380.0)
             } else {
-                COLLAPSED_HOVER_WIDTH
+                COLLAPSED_HOVER_WIDTH - clock_24h_trim
+            };
+            (hover_w, COLLAPSED_HEIGHT, COLLAPSED_RADIUS, 1.0)
+        } else if let Some(agent) = self.active_agent() {
+            let alpha = if agent.state.is_toast() {
+                1.0
+            } else {
+                self.palette.collapsed_alpha
             };
             (
-                hover_w,
-                COLLAPSED_HEIGHT + 1.0,
+                COLLAPSED_AGENT_WIDTH,
+                COLLAPSED_HEIGHT,
                 COLLAPSED_RADIUS,
-                (self.palette.collapsed_alpha + 0.04).min(0.96),
+                alpha,
             )
-        } else if let Some(agent) = self.active_agent() {
-            if agent.state.is_toast() {
-                (
-                    AGENT_TOAST_WIDTH,
-                    AGENT_TOAST_HEIGHT,
-                    AGENT_TOAST_RADIUS,
-                    self.palette.expanded_alpha,
-                )
-            } else {
-                (
-                    COLLAPSED_AGENT_WIDTH,
-                    COLLAPSED_HEIGHT,
-                    COLLAPSED_RADIUS,
-                    self.palette.collapsed_alpha,
-                )
-            }
         } else if self.settings.music_enabled
             && self.settings.music_compact_notch
             && self.media.is_playing
         {
             (
-                COLLAPSED_MEDIA_WIDTH,
+                COLLAPSED_MEDIA_WIDTH - clock_24h_trim,
                 COLLAPSED_HEIGHT,
                 COLLAPSED_RADIUS,
                 self.palette.collapsed_alpha,
             )
         } else if self.timer_running {
             (
-                COLLAPSED_TIMER_WIDTH,
+                COLLAPSED_TIMER_WIDTH - clock_24h_trim,
                 COLLAPSED_HEIGHT,
                 COLLAPSED_RADIUS,
                 self.palette.collapsed_alpha,
             )
         } else {
             (
-                COLLAPSED_WIDTH,
+                COLLAPSED_WIDTH - clock_24h_trim,
                 COLLAPSED_HEIGHT,
                 COLLAPSED_RADIUS,
                 self.palette.collapsed_alpha,
@@ -1135,7 +1165,7 @@ impl IslandUi {
             self.vis_bars[i] += (self.vis_target[i] - self.vis_bars[i]) * blend;
         }
         if self.active_agent().is_some_and(|a| a.state.is_live()) {
-            self.agent_phase = (self.agent_phase + dt_secs * 5.2) % std::f32::consts::TAU;
+            self.agent_phase = (self.agent_phase + dt_secs) % 3600.0;
         }
         active
     }
@@ -1227,17 +1257,6 @@ impl IslandUi {
                     });
                 }
             }
-            if self.is_agent_toast_active() {
-                boxes.push(HitBox {
-                    id: HitId::AgentDismiss,
-                    rect: D2D_RECT_F {
-                        left: rx - 32.0,
-                        top: 20.0,
-                        right: rx - 8.0,
-                        bottom: 46.0,
-                    },
-                });
-            }
             boxes.push(HitBox {
                 id: HitId::PillBody,
                 rect: D2D_RECT_F {
@@ -1256,7 +1275,10 @@ impl IslandUi {
 
         // Shared top status bar (except subviews which show < Back header).
         // Push navigation controls before status widgets so chevrons always win hit-testing.
-        if !matches!(self.view, ViewMode::WifiSub | ViewMode::BluetoothSub) {
+        if !matches!(
+            self.view,
+            ViewMode::WifiSub | ViewMode::BluetoothSub | ViewMode::AgentSessions
+        ) {
             boxes.push(HitBox {
                 id: HitId::PrevPanel,
                 rect: D2D_RECT_F {
@@ -1318,69 +1340,71 @@ impl IslandUi {
 
         match self.view {
             ViewMode::Panel(PanelKind::CommandCenter) => {
+                let cc_l = lx + 14.0;
+                let cc_r = rx - 14.0;
                 let gap = 10.0;
-                let tile_h = 46.0;
-                let tile_w = (cr - cl - gap) * 0.5;
-                let y0 = 48.0;
+                let tile_h = 34.0;
+                let tile_w = (cc_r - cc_l - gap) * 0.5;
+                let y0 = 46.0;
                 let y1 = y0 + tile_h + gap;
 
                 boxes.push(HitBox {
                     id: HitId::WifiArrow,
                     rect: D2D_RECT_F {
-                        left: cl + tile_w - 30.0,
+                        left: cc_l + tile_w - 26.0,
                         top: y0,
-                        right: cl + tile_w,
+                        right: cc_l + tile_w,
                         bottom: y0 + tile_h,
                     },
                 });
                 boxes.push(HitBox {
                     id: HitId::WifiToggle,
                     rect: D2D_RECT_F {
-                        left: cl,
+                        left: cc_l,
                         top: y0,
-                        right: cl + tile_w - 30.0,
+                        right: cc_l + tile_w - 26.0,
                         bottom: y0 + tile_h,
                     },
                 });
                 boxes.push(HitBox {
                     id: HitId::DevicesTile,
                     rect: D2D_RECT_F {
-                        left: cl + tile_w + gap,
+                        left: cc_l + tile_w + gap,
                         top: y0,
-                        right: cr,
+                        right: cc_r,
                         bottom: y0 + tile_h,
                     },
                 });
                 boxes.push(HitBox {
                     id: HitId::BtArrow,
                     rect: D2D_RECT_F {
-                        left: cl + tile_w - 30.0,
+                        left: cc_l + tile_w - 26.0,
                         top: y1,
-                        right: cl + tile_w,
+                        right: cc_l + tile_w,
                         bottom: y1 + tile_h,
                     },
                 });
                 boxes.push(HitBox {
                     id: HitId::BtToggle,
                     rect: D2D_RECT_F {
-                        left: cl,
+                        left: cc_l,
                         top: y1,
-                        right: cl + tile_w - 30.0,
+                        right: cc_l + tile_w - 26.0,
                         bottom: y1 + tile_h,
                     },
                 });
                 boxes.push(HitBox {
                     id: HitId::NotchModeTile,
                     rect: D2D_RECT_F {
-                        left: cl + tile_w + gap,
+                        left: cc_l + tile_w + gap,
                         top: y1,
-                        right: cr,
+                        right: cc_r,
                         bottom: y1 + tile_h,
                     },
                 });
 
-                let cy_row = y1 + tile_h + 30.0;
-                let r_btn = 19.0;
+                let cy_row = 148.0;
+                let r_btn = 16.0;
                 let ids = [
                     HitId::CircleDnd,
                     HitId::CircleBatterySaver,
@@ -1389,9 +1413,9 @@ impl IslandUi {
                     HitId::CircleSettings,
                     HitId::CircleRestart,
                 ];
-                let step = (cr - cl - r_btn * 2.0) / 5.0;
+                let step = (cc_r - cc_l - r_btn * 2.0) / 5.0;
                 for (i, id) in ids.iter().enumerate() {
-                    let bx = cl + r_btn + step * i as f32;
+                    let bx = cc_l + r_btn + step * i as f32;
                     boxes.push(HitBox {
                         id: id.clone(),
                         rect: D2D_RECT_F {
@@ -1403,33 +1427,33 @@ impl IslandUi {
                     });
                 }
 
-                let track_l = cl + 102.0;
-                let track_r = cr - 42.0;
+                let track_l = cc_l + 90.0;
+                let track_r = cc_r - 36.0;
                 boxes.push(HitBox {
                     id: HitId::VolumeIcon,
                     rect: D2D_RECT_F {
-                        left: cl - 2.0,
-                        top: 200.0,
-                        right: cl + 22.0,
-                        bottom: 224.0,
+                        left: cc_l - 2.0,
+                        top: 172.0,
+                        right: cc_l + 20.0,
+                        bottom: 192.0,
                     },
                 });
                 boxes.push(HitBox {
                     id: HitId::VolumeSlider,
                     rect: D2D_RECT_F {
                         left: track_l - 4.0,
-                        top: 201.0,
+                        top: 172.0,
                         right: track_r + 4.0,
-                        bottom: 223.0,
+                        bottom: 192.0,
                     },
                 });
                 boxes.push(HitBox {
                     id: HitId::BrightnessSlider,
                     rect: D2D_RECT_F {
                         left: track_l - 4.0,
-                        top: 226.0,
+                        top: 194.0,
                         right: track_r + 4.0,
-                        bottom: 248.0,
+                        bottom: 214.0,
                     },
                 });
             }
@@ -1440,9 +1464,9 @@ impl IslandUi {
                         id: HitId::CalToday,
                         rect: D2D_RECT_F {
                             left: div_x - 98.0,
-                            top: 55.0,
+                            top: 52.0,
                             right: div_x - 54.0,
-                            bottom: 75.0,
+                            bottom: 72.0,
                         },
                     });
                 }
@@ -1450,18 +1474,18 @@ impl IslandUi {
                     id: HitId::CalPrevMonth,
                     rect: D2D_RECT_F {
                         left: div_x - 52.0,
-                        top: 52.0,
+                        top: 49.0,
                         right: div_x - 30.0,
-                        bottom: 78.0,
+                        bottom: 75.0,
                     },
                 });
                 boxes.push(HitBox {
                     id: HitId::CalNextMonth,
                     rect: D2D_RECT_F {
                         left: div_x - 28.0,
-                        top: 52.0,
+                        top: 49.0,
                         right: div_x - 6.0,
-                        bottom: 78.0,
+                        bottom: 75.0,
                     },
                 });
                 let rc = (div_x + rx - 10.0) * 0.5;
@@ -1469,18 +1493,18 @@ impl IslandUi {
                     id: HitId::TimerToggle,
                     rect: D2D_RECT_F {
                         left: rc - 66.0,
-                        top: 152.0,
+                        top: 146.0,
                         right: rc + 44.0,
-                        bottom: 198.0,
+                        bottom: 190.0,
                     },
                 });
                 boxes.push(HitBox {
                     id: HitId::TimerReset,
                     rect: D2D_RECT_F {
                         left: rc + 52.0,
-                        top: 157.0,
+                        top: 150.0,
                         right: rc + 88.0,
-                        bottom: 193.0,
+                        bottom: 186.0,
                     },
                 });
                 let pw = 44.0;
@@ -1492,49 +1516,51 @@ impl IslandUi {
                         id: HitId::TimerPreset(mins),
                         rect: D2D_RECT_F {
                             left: x0,
-                            top: 214.0,
+                            top: 204.0,
                             right: x0 + pw,
-                            bottom: 244.0,
+                            bottom: 232.0,
                         },
                     });
                 }
             }
             ViewMode::Panel(PanelKind::Media) => {
+                let ml = lx + 14.0;
+                let mr = rx - 14.0;
                 boxes.push(HitBox {
                     id: HitId::MediaSeekBar,
                     rect: D2D_RECT_F {
-                        left: cl,
-                        top: 102.0,
-                        right: cr,
-                        bottom: 120.0,
+                        left: ml,
+                        top: 88.0,
+                        right: mr,
+                        bottom: 104.0,
                     },
                 });
-                let my = 144.0;
+                let my = 115.0;
                 boxes.push(HitBox {
                     id: HitId::MediaPrev,
                     rect: D2D_RECT_F {
-                        left: cx - 64.0,
-                        top: my - 18.0,
-                        right: cx - 28.0,
-                        bottom: my + 18.0,
+                        left: cx - 54.0,
+                        top: my - 14.0,
+                        right: cx - 22.0,
+                        bottom: my + 14.0,
                     },
                 });
                 boxes.push(HitBox {
                     id: HitId::MediaPlayPause,
                     rect: D2D_RECT_F {
-                        left: cx - 20.0,
-                        top: my - 20.0,
-                        right: cx + 20.0,
-                        bottom: my + 20.0,
+                        left: cx - 16.0,
+                        top: my - 16.0,
+                        right: cx + 16.0,
+                        bottom: my + 16.0,
                     },
                 });
                 boxes.push(HitBox {
                     id: HitId::MediaNext,
                     rect: D2D_RECT_F {
-                        left: cx + 28.0,
-                        top: my - 18.0,
-                        right: cx + 64.0,
-                        bottom: my + 18.0,
+                        left: cx + 22.0,
+                        top: my - 14.0,
+                        right: cx + 54.0,
+                        bottom: my + 14.0,
                     },
                 });
             }
@@ -1750,6 +1776,30 @@ impl IslandUi {
                     }
                 }
             }
+            ViewMode::AgentSessions => {
+                boxes.push(HitBox {
+                    id: HitId::TopCenter,
+                    rect: D2D_RECT_F {
+                        left: lx + 12.0,
+                        top: 0.0,
+                        right: rx - 12.0,
+                        bottom: COLLAPSED_HEIGHT,
+                    },
+                });
+                let count = self.agents.sessions().len().min(AGENT_SESSIONS_MAX_ROWS);
+                for idx in 0..count {
+                    let row_top = 41.0 + idx as f32 * AGENT_SESSION_ROW_HEIGHT;
+                    boxes.push(HitBox {
+                        id: HitId::AgentSessionDismiss(idx),
+                        rect: D2D_RECT_F {
+                            left: rx - 30.0,
+                            top: row_top + 6.0,
+                            right: rx - 6.0,
+                            bottom: row_top + AGENT_SESSION_ROW_HEIGHT - 6.0,
+                        },
+                    });
+                }
+            }
             _ => {}
         }
         boxes
@@ -1757,8 +1807,8 @@ impl IslandUi {
 
     fn slider_fraction(&self, x: f32) -> f32 {
         let (_, lx, rx, _, _) = self.notch_span_dip();
-        let track_l = lx + 16.0 + 102.0;
-        let track_r = rx - 16.0 - 42.0;
+        let track_l = lx + 14.0 + 90.0;
+        let track_r = rx - 14.0 - 36.0;
         ((x - track_l) / (track_r - track_l).max(1.0)).clamp(0.0, 1.0)
     }
 
@@ -1833,16 +1883,12 @@ impl IslandUi {
                 .into_iter()
                 .find(|b| contains(b.rect, x, y))
                 .map(|b| b.id);
-            match hit {
-                Some(HitId::AgentDismiss) => {
-                    self.agents.dismiss_primary();
-                    self.apply_targets();
-                    return (true, None);
-                }
-                Some(HitId::StatusWidget(w)) => {
-                    return self.open_panel_for_widget(w);
-                }
-                _ => {}
+            if let Some(HitId::StatusWidget(w)) = hit {
+                return self.open_panel_for_widget(w);
+            }
+            if self.active_agent().is_some() {
+                self.open_view(ViewMode::AgentSessions);
+                return (true, None);
             }
             self.set_expanded(true);
             return (true, None);
@@ -2092,6 +2138,15 @@ impl IslandUi {
                 }
                 None
             }
+            Some(HitId::AgentSessionDismiss(idx)) => {
+                self.agents.dismiss_session(idx);
+                if self.agents.sessions().is_empty() {
+                    self.set_expanded(false);
+                } else {
+                    self.apply_targets();
+                }
+                return (true, None);
+            }
             Some(HitId::StatusWidget(w)) => {
                 return self.open_panel_for_widget(w);
             }
@@ -2225,6 +2280,9 @@ impl IslandUi {
                     ViewMode::BluetoothSub => {
                         self.draw_bluetooth_sub(factory, ctx, tf, (lx, rx), expanded_alpha)?;
                     }
+                    ViewMode::AgentSessions => {
+                        self.draw_agent_sessions(factory, ctx, tf, (lx, rx), expanded_alpha)?;
+                    }
                     ViewMode::Panel(panel) => {
                         self.draw_top_bar(factory, ctx, tf, (lx, rx), expanded_alpha)?;
                         match panel {
@@ -2293,132 +2351,26 @@ impl IslandUi {
         };
         let hover_t = self.hover_t.value().clamp(0.0, 1.0);
         let compact_alpha = alpha * (1.0 - hover_t);
-        let show_agent_toast =
-            compact_alpha > 0.02 && self.active_agent().is_some_and(|a| a.state.is_toast());
 
         unsafe {
-            if show_agent_toast {
-                if let Some(agent) = self.active_agent() {
-                    let (ar, ag, ab) = agent.agent.color();
-                    let badge_bg =
-                        ctx.CreateSolidColorBrush(&rgba_c(ar, ag, ab, 0.20 * compact_alpha), None)?;
-                    let badge_r = D2D_RECT_F {
-                        left: lx + 14.0,
-                        top: 17.0,
-                        right: lx + 46.0,
-                        bottom: 49.0,
-                    };
-                    ctx.FillRoundedRectangle(
-                        &D2D1_ROUNDED_RECT {
-                            rect: badge_r,
-                            radiusX: 10.0,
-                            radiusY: 10.0,
-                        },
-                        &badge_bg,
-                    );
-                    icons::draw_agent_icon(
-                        factory,
-                        ctx,
-                        lx + 30.0,
-                        33.0,
-                        16.0,
-                        &agent.agent,
-                        rgba_c(ar, ag, ab, compact_alpha),
-                    )?;
-
-                    let fg = ctx.CreateSolidColorBrush(
-                        &with_alpha(self.palette.text, compact_alpha),
-                        None,
-                    )?;
-                    let muted = ctx.CreateSolidColorBrush(
-                        &with_alpha(self.palette.text_muted, compact_alpha),
-                        None,
-                    )?;
-                    let title_str = format!("{} · {}", agent.agent.label(), agent.state.label());
-                    let sub_str = if agent.title.is_empty() {
-                        agent.message.clone()
-                    } else if agent.message.is_empty() {
-                        agent.title.clone()
-                    } else {
-                        format!("{} — {}", agent.title, agent.message)
-                    };
-                    ctx.DrawText(
-                        &to_utf16(&title_str),
-                        &tf.tile_title,
-                        &D2D_RECT_F {
-                            left: lx + 56.0,
-                            top: 15.0,
-                            right: rx - 34.0,
-                            bottom: 35.0,
-                        },
-                        &fg,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-                    ctx.DrawText(
-                        &to_utf16(&sub_str),
-                        &tf.tile_sub,
-                        &D2D_RECT_F {
-                            left: lx + 56.0,
-                            top: 33.0,
-                            right: rx - 34.0,
-                            bottom: 51.0,
-                        },
-                        &muted,
-                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                        DWRITE_MEASURING_MODE_NATURAL,
-                    );
-
-                    let x_hovered = self.hovered_hit == Some(HitId::AgentDismiss);
-                    if x_hovered {
-                        let hb = ctx.CreateSolidColorBrush(
-                            &with_alpha(self.palette.tile_hover, compact_alpha),
-                            None,
-                        )?;
-                        ctx.FillEllipse(
-                            &D2D1_ELLIPSE {
-                                point: Vector2 {
-                                    X: rx - 20.0,
-                                    Y: 33.0,
-                                },
-                                radiusX: 11.0,
-                                radiusY: 11.0,
-                            },
-                            &hb,
-                        );
-                    }
-                    icons::draw_close_x(
-                        factory,
-                        ctx,
-                        rx - 20.0,
-                        33.0,
-                        4.2,
-                        with_alpha(
-                            if x_hovered {
-                                self.palette.text
-                            } else {
-                                self.palette.text_muted
-                            },
-                            compact_alpha,
-                        ),
-                    )?;
-                }
-                if hover_t > 0.02 {
-                    self.draw_status_widgets_row(factory, ctx, tf, span, alpha * hover_t, hover_t)?;
-                }
-                return Ok(());
+            let clock_alpha = if self.active_agent().is_some() && !self.hovered {
+                0.0
+            } else {
+                alpha
+            };
+            if clock_alpha > 0.02 {
+                let fg =
+                    ctx.CreateSolidColorBrush(&with_alpha(self.palette.text, clock_alpha), None)?;
+                let clock = to_utf16(&self.clock_text);
+                ctx.DrawText(
+                    &clock,
+                    &tf.clock,
+                    &bar,
+                    &fg,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
             }
-
-            let fg = ctx.CreateSolidColorBrush(&with_alpha(self.palette.text, alpha), None)?;
-            let clock = to_utf16(&self.clock_text);
-            ctx.DrawText(
-                &clock,
-                &tf.clock,
-                &bar,
-                &fg,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
 
             if hover_t > 0.02 {
                 self.draw_status_widgets_row(factory, ctx, tf, span, alpha * hover_t, hover_t)?;
@@ -2428,52 +2380,7 @@ impl IslandUi {
                 .then(|| self.active_agent())
                 .flatten()
             {
-                let (ar, ag, ab) = agent.agent.color();
-                let pulse = 0.5 + 0.5 * self.agent_phase.sin();
-                let glow_b = ctx.CreateSolidColorBrush(
-                    &rgba_c(ar, ag, ab, (0.14 + 0.18 * pulse) * compact_alpha),
-                    None,
-                )?;
-                ctx.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: Vector2 {
-                            X: lx + 22.0,
-                            Y: COLLAPSED_HEIGHT * 0.5,
-                        },
-                        radiusX: 11.0,
-                        radiusY: 11.0,
-                    },
-                    &glow_b,
-                );
-                icons::draw_agent_icon(
-                    factory,
-                    ctx,
-                    lx + 22.0,
-                    COLLAPSED_HEIGHT * 0.5,
-                    13.5,
-                    &agent.agent,
-                    rgba_c(ar, ag, ab, compact_alpha),
-                )?;
-
-                // 3 smooth pulsing thinking dots on the right
-                let cy = COLLAPSED_HEIGHT * 0.5;
-                for i in 0..3 {
-                    let wave = (self.agent_phase - i as f32 * 0.9).sin();
-                    let dy = -wave * 2.2;
-                    let a = (0.45 + 0.55 * (0.5 + 0.5 * wave)) * compact_alpha;
-                    let dot_b = ctx.CreateSolidColorBrush(&rgba_c(ar, ag, ab, a), None)?;
-                    ctx.FillEllipse(
-                        &D2D1_ELLIPSE {
-                            point: Vector2 {
-                                X: rx - 30.0 + i as f32 * 7.5,
-                                Y: cy + dy,
-                            },
-                            radiusX: 2.3,
-                            radiusY: 2.3,
-                        },
-                        &dot_b,
-                    );
-                }
+                self.draw_agent_compact_header(factory, ctx, tf, span, agent, compact_alpha)?;
             } else if compact_alpha > 0.02
                 && self.settings.music_enabled
                 && self.settings.music_compact_notch
@@ -2555,6 +2462,492 @@ impl IslandUi {
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
                     DWRITE_MEASURING_MODE_NATURAL,
                 );
+            }
+        }
+        Ok(())
+    }
+
+    fn agent_status_rgb(state: crate::core::agents::AgentState) -> (f32, f32, f32) {
+        match state {
+            crate::core::agents::AgentState::Done => AGENT_READY_RGB,
+            crate::core::agents::AgentState::Waiting => AGENT_ATTN_RGB,
+            crate::core::agents::AgentState::Error => AGENT_ERROR_RGB,
+            _ => AGENT_WORKING_RGB,
+        }
+    }
+
+    fn agent_status_label(agent: &AgentSession) -> &str {
+        match agent.state {
+            crate::core::agents::AgentState::Done => "Done",
+            crate::core::agents::AgentState::Waiting => "Needs input",
+            crate::core::agents::AgentState::Error => "Error",
+            _ if !agent.message.is_empty() => agent.message.as_str(),
+            _ => "Thinking",
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_agent_compact_header(
+        &self,
+        factory: &ID2D1Factory1,
+        ctx: &ID2D1DeviceContext,
+        tf: &TextFormats,
+        span: (f32, f32),
+        agent: &AgentSession,
+        alpha: f32,
+    ) -> Result<()> {
+        let (lx, rx) = span;
+        let cy = COLLAPSED_HEIGHT * 0.5;
+        let logo_cx = lx + 26.0;
+        let is_working = agent.state.is_live();
+
+        self.draw_agent_logo_animated(
+            factory,
+            ctx,
+            logo_cx,
+            cy,
+            18.0,
+            &agent.agent,
+            is_working,
+            alpha,
+        )?;
+
+        unsafe {
+            let count = self.agents.sessions().len();
+            if count > 1 && self.view != ViewMode::AgentSessions {
+                let (br, bg, bb) = self.palette.bg_rgb;
+                let badge_bg = ctx.CreateSolidColorBrush(&rgba_c(br, bg, bb, alpha), None)?;
+                let badge_border =
+                    ctx.CreateSolidColorBrush(&with_alpha(self.palette.text, 0.32 * alpha), None)?;
+                let badge_fg =
+                    ctx.CreateSolidColorBrush(&with_alpha(self.palette.text, alpha), None)?;
+                let ell = D2D1_ELLIPSE {
+                    point: Vector2 {
+                        X: logo_cx + 8.0,
+                        Y: cy + 7.0,
+                    },
+                    radiusX: 6.0,
+                    radiusY: 6.0,
+                };
+                ctx.FillEllipse(&ell, &badge_bg);
+                ctx.DrawEllipse(&ell, &badge_border, 1.0, None);
+                ctx.DrawText(
+                    &to_utf16(&count.to_string()),
+                    &tf.cc_sub,
+                    &D2D_RECT_F {
+                        left: logo_cx + 2.0,
+                        top: cy + 1.0,
+                        right: logo_cx + 14.0,
+                        bottom: cy + 13.0,
+                    },
+                    &badge_fg,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+
+            let status_label = Self::agent_status_label(agent);
+            let label_r = D2D_RECT_F {
+                left: lx + 44.0,
+                top: 0.0,
+                right: rx - 58.0,
+                bottom: COLLAPSED_HEIGHT,
+            };
+            if is_working {
+                self.draw_shimmer_text(
+                    ctx,
+                    &tf.agent_status,
+                    status_label,
+                    (
+                        self.palette.text.r,
+                        self.palette.text.g,
+                        self.palette.text.b,
+                    ),
+                    0.78,
+                    label_r,
+                    alpha,
+                )?;
+            } else {
+                let rgb = Self::agent_status_rgb(agent.state);
+                let sb = ctx.CreateSolidColorBrush(&rgba_c(rgb.0, rgb.1, rgb.2, alpha), None)?;
+                ctx.DrawText(
+                    &to_utf16(status_label),
+                    &tf.agent_status,
+                    &label_r,
+                    &sb,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+
+            let elapsed = agent.format_elapsed(Instant::now());
+            let muted =
+                ctx.CreateSolidColorBrush(&with_alpha(self.palette.text_muted, alpha), None)?;
+            ctx.DrawText(
+                &to_utf16(&elapsed),
+                &tf.agent_elapsed,
+                &D2D_RECT_F {
+                    left: rx - 54.0,
+                    top: 0.0,
+                    right: rx - 16.0,
+                    bottom: COLLAPSED_HEIGHT,
+                },
+                &muted,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_agent_logo_animated(
+        &self,
+        factory: &ID2D1Factory1,
+        ctx: &ID2D1DeviceContext,
+        cx: f32,
+        cy: f32,
+        size: f32,
+        kind: &crate::core::agents::AgentKind,
+        is_working: bool,
+        alpha: f32,
+    ) -> Result<()> {
+        let (ar, ag, ab) = kind.color();
+        let is_opencode = matches!(kind, crate::core::agents::AgentKind::OpenCode);
+        let logo_alpha = if is_working && is_opencode {
+            // Original CSS: 3s ease-in-out pulse between 0.65 and 1.0
+            let wave = 0.5 - 0.5 * (self.agent_phase * std::f32::consts::TAU / 3.0).cos();
+            alpha * (1.0 - 0.35 * wave)
+        } else {
+            alpha
+        };
+
+        unsafe {
+            if is_working && !is_opencode {
+                // Original CSS: 3.6s linear full rotation
+                let angle_rad = (self.agent_phase / 3.6).rem_euclid(1.0) * std::f32::consts::TAU;
+                let (s, c) = angle_rad.sin_cos();
+                let mut prev = Matrix3x2::identity();
+                ctx.GetTransform(&mut prev);
+                let rot = Matrix3x2 {
+                    M11: c,
+                    M12: s,
+                    M21: -s,
+                    M22: c,
+                    M31: cx - c * cx + s * cy + prev.M31,
+                    M32: cy - s * cx - c * cy + prev.M32,
+                };
+                ctx.SetTransform(&rot);
+                let res = icons::draw_agent_icon(
+                    factory,
+                    ctx,
+                    cx,
+                    cy,
+                    size,
+                    kind,
+                    rgba_c(ar, ag, ab, logo_alpha),
+                );
+                ctx.SetTransform(&prev);
+                res?;
+            } else {
+                icons::draw_agent_icon(
+                    factory,
+                    ctx,
+                    cx,
+                    cy,
+                    size,
+                    kind,
+                    rgba_c(ar, ag, ab, logo_alpha),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_shimmer_text(
+        &self,
+        ctx: &ID2D1DeviceContext,
+        format: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat,
+        text: &str,
+        base_rgb: (f32, f32, f32),
+        base_dim_alpha: f32,
+        rect: D2D_RECT_F,
+        alpha: f32,
+    ) -> Result<()> {
+        // Original CSS: 4.8s period (0..16% rest, 16..66% sweep, 66..100% rest)
+        let cycle = (self.agent_phase / 4.8).rem_euclid(1.0);
+        let sweep = if cycle < 0.16 {
+            1.0
+        } else if cycle < 0.66 {
+            let u = (cycle - 0.16) / 0.50;
+            // Smooth ease-in-out
+            1.0 - (u * u * (3.0 - 2.0 * u))
+        } else {
+            0.0
+        };
+        // Sweep across the text box from right->left matching background-position 100%->0%
+        let p_mid = (sweep * 1.4 - 0.2).clamp(0.02, 0.98);
+        let p0 = (p_mid - 0.22).clamp(0.0, p_mid - 0.01);
+        let p2 = (p_mid + 0.22).clamp(p_mid + 0.01, 1.0);
+        let dim = rgba_c(base_rgb.0, base_rgb.1, base_rgb.2, base_dim_alpha * alpha);
+        let bright = with_alpha(self.palette.text, alpha);
+        let stops = [
+            D2D1_GRADIENT_STOP {
+                position: p0,
+                color: dim,
+            },
+            D2D1_GRADIENT_STOP {
+                position: p_mid,
+                color: bright,
+            },
+            D2D1_GRADIENT_STOP {
+                position: p2,
+                color: dim,
+            },
+        ];
+        unsafe {
+            let collection = ctx.CreateGradientStopCollection(
+                &stops,
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_COLOR_SPACE_SRGB,
+                D2D1_BUFFER_PRECISION_8BPC_UNORM,
+                D2D1_EXTEND_MODE_CLAMP,
+                D2D1_COLOR_INTERPOLATION_MODE_PREMULTIPLIED,
+            )?;
+            let brush = ctx.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                    startPoint: Vector2 {
+                        X: rect.left,
+                        Y: rect.top,
+                    },
+                    endPoint: Vector2 {
+                        X: rect.right,
+                        Y: rect.top + (rect.bottom - rect.top) * 0.36,
+                    },
+                },
+                None,
+                &collection,
+            )?;
+            ctx.DrawText(
+                &to_utf16(text),
+                format,
+                &rect,
+                &brush,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+        }
+        Ok(())
+    }
+
+    fn draw_agent_sessions(
+        &self,
+        factory: &ID2D1Factory1,
+        ctx: &ID2D1DeviceContext,
+        tf: &TextFormats,
+        span: (f32, f32),
+        alpha: f32,
+    ) -> Result<()> {
+        let (lx, rx) = span;
+        let fg_c = with_alpha(self.palette.text, alpha);
+        let muted_c = with_alpha(self.palette.text_muted, alpha);
+        let now = Instant::now();
+
+        unsafe {
+            if let Some(primary) = self.active_agent() {
+                self.draw_agent_compact_header(factory, ctx, tf, span, primary, alpha)?;
+            } else {
+                let fg = ctx.CreateSolidColorBrush(&fg_c, None)?;
+                ctx.DrawText(
+                    &to_utf16(&self.clock_text),
+                    &tf.clock,
+                    &D2D_RECT_F {
+                        left: lx,
+                        top: 0.0,
+                        right: rx,
+                        bottom: COLLAPSED_HEIGHT,
+                    },
+                    &fg,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
+
+            let fg = ctx.CreateSolidColorBrush(&fg_c, None)?;
+            let muted = ctx.CreateSolidColorBrush(&muted_c, None)?;
+            let divider =
+                ctx.CreateSolidColorBrush(&with_alpha(self.palette.text, 0.09 * alpha), None)?;
+            let logo_bg =
+                ctx.CreateSolidColorBrush(&rgba_c(0.502, 0.502, 0.502, 0.09 * alpha), None)?;
+            let hover_b =
+                ctx.CreateSolidColorBrush(&rgba_c(0.502, 0.502, 0.502, 0.12 * alpha), None)?;
+
+            ctx.DrawLine(
+                Vector2 { X: lx, Y: 36.0 },
+                Vector2 { X: rx, Y: 36.0 },
+                &divider,
+                1.0,
+                None,
+            );
+
+            for (idx, sess) in self
+                .agents
+                .sessions()
+                .iter()
+                .take(AGENT_SESSIONS_MAX_ROWS)
+                .enumerate()
+            {
+                let row_l = lx + 5.0;
+                let row_r = rx - 5.0;
+                let row_top = 41.0 + idx as f32 * AGENT_SESSION_ROW_HEIGHT;
+                let row_bot = row_top + AGENT_SESSION_ROW_HEIGHT;
+                let row_cy = (row_top + row_bot) * 0.5;
+                let rgb = Self::agent_status_rgb(sess.state);
+
+                let row_rr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: row_l,
+                        top: row_top,
+                        right: row_r,
+                        bottom: row_bot,
+                    },
+                    radiusX: 9.0,
+                    radiusY: 9.0,
+                };
+                let x_hov = self.hovered_hit == Some(HitId::AgentSessionDismiss(idx));
+                if x_hov {
+                    ctx.FillRoundedRectangle(&row_rr, &hover_b);
+                } else if sess.state.is_toast() {
+                    let unread_b = ctx
+                        .CreateSolidColorBrush(&rgba_c(rgb.0, rgb.1, rgb.2, 0.08 * alpha), None)?;
+                    ctx.FillRoundedRectangle(&row_rr, &unread_b);
+                }
+
+                // 22x22 rounded-6px logo container
+                let logo_cx = row_l + 20.0;
+                ctx.FillRoundedRectangle(
+                    &D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: logo_cx - 11.0,
+                            top: row_cy - 11.0,
+                            right: logo_cx + 11.0,
+                            bottom: row_cy + 11.0,
+                        },
+                        radiusX: 6.0,
+                        radiusY: 6.0,
+                    },
+                    &logo_bg,
+                );
+                let (ar, ag, ab) = sess.agent.color();
+                icons::draw_agent_icon(
+                    factory,
+                    ctx,
+                    logo_cx,
+                    row_cy,
+                    15.0,
+                    &sess.agent,
+                    rgba_c(ar, ag, ab, alpha),
+                )?;
+
+                // Project + Agent label
+                let project = if sess.title.is_empty() {
+                    sess.agent.label()
+                } else {
+                    sess.title.as_str()
+                };
+                ctx.DrawText(
+                    &to_utf16(project),
+                    &tf.tile_title,
+                    &D2D_RECT_F {
+                        left: row_l + 39.0,
+                        top: row_top + 6.0,
+                        right: row_r - 134.0,
+                        bottom: row_top + 23.0,
+                    },
+                    &fg,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+                ctx.DrawText(
+                    &to_utf16(sess.agent.label()),
+                    &tf.tile_sub,
+                    &D2D_RECT_F {
+                        left: row_l + 39.0,
+                        top: row_top + 21.0,
+                        right: row_r - 134.0,
+                        bottom: row_bot - 5.0,
+                    },
+                    &muted,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+
+                // Status dot + label + elapsed
+                let lbl = Self::agent_status_label(sess);
+                let dot_b = ctx.CreateSolidColorBrush(&rgba_c(rgb.0, rgb.1, rgb.2, alpha), None)?;
+                let dot_x = row_r - 124.0;
+                ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 {
+                            X: dot_x,
+                            Y: row_cy,
+                        },
+                        radiusX: 2.5,
+                        radiusY: 2.5,
+                    },
+                    &dot_b,
+                );
+                let status_r = D2D_RECT_F {
+                    left: dot_x + 7.0,
+                    top: row_top,
+                    right: row_r - 58.0,
+                    bottom: row_bot,
+                };
+                if sess.state.is_live() {
+                    self.draw_shimmer_text(
+                        ctx,
+                        &tf.small,
+                        lbl,
+                        AGENT_WORKING_RGB,
+                        0.70,
+                        status_r,
+                        alpha,
+                    )?;
+                } else {
+                    ctx.DrawText(
+                        &to_utf16(lbl),
+                        &tf.small,
+                        &status_r,
+                        &dot_b,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                }
+
+                let elapsed = sess.format_elapsed(now);
+                ctx.DrawText(
+                    &to_utf16(&elapsed),
+                    &tf.small_right,
+                    &D2D_RECT_F {
+                        left: row_r - 56.0,
+                        top: row_top,
+                        right: row_r - 26.0,
+                        bottom: row_bot,
+                    },
+                    &muted,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+
+                icons::draw_close_x(
+                    factory,
+                    ctx,
+                    row_r - 14.0,
+                    row_cy,
+                    3.8,
+                    if x_hov { fg_c } else { muted_c },
+                )?;
             }
         }
         Ok(())
@@ -2849,12 +3242,12 @@ impl IslandUi {
         alpha: f32,
     ) -> Result<()> {
         let (lx, rx) = span;
-        let cl = lx + 16.0;
-        let cr = rx - 16.0;
+        let cl = lx + 14.0;
+        let cr = rx - 14.0;
         let gap = 10.0;
-        let tile_h = 46.0;
+        let tile_h = 34.0;
         let tile_w = (cr - cl - gap) * 0.5;
-        let y0 = 48.0;
+        let y0 = 46.0;
         let y1 = y0 + tile_h + gap;
 
         let wifi_sub = if self.wifi.enabled {
@@ -2930,8 +3323,8 @@ impl IslandUi {
             alpha,
         )?;
 
-        let cy_row = y1 + tile_h + 30.0;
-        let r_btn = 19.0;
+        let cy_row = 148.0;
+        let r_btn = 16.0;
         let step = (cr - cl - r_btn * 2.0) / 5.0;
         let buttons = [
             (HitId::CircleDnd, false),
@@ -2985,7 +3378,7 @@ impl IslandUi {
             factory,
             ctx,
             tf,
-            (cl, cr, 204.0),
+            (cl, cr, 174.0),
             "Volume",
             vol_pct,
             SliderKind::Volume,
@@ -2995,7 +3388,7 @@ impl IslandUi {
             factory,
             ctx,
             tf,
-            (cl, cr, 229.0),
+            (cl, cr, 196.0),
             "Brightness",
             self.brightness as f32 / 100.0,
             SliderKind::Brightness,
@@ -3054,7 +3447,21 @@ impl IslandUi {
                 ctx.DrawRoundedRectangle(&rr, &border, 1.0, None);
             }
 
-            let ix = rect.left + 21.0;
+            let ix = rect.left + 17.0;
+            let icon_bg_c = if active {
+                with_alpha(self.palette.active_fg, 0.08 * alpha)
+            } else {
+                with_alpha(self.palette.tile_bg, alpha)
+            };
+            let icon_bg = ctx.CreateSolidColorBrush(&icon_bg_c, None)?;
+            ctx.FillEllipse(
+                &D2D1_ELLIPSE {
+                    point: Vector2 { X: ix, Y: cy },
+                    radiusX: 10.0,
+                    radiusY: 10.0,
+                },
+                &icon_bg,
+            );
             match title {
                 "Wi-Fi" => icons::draw_wifi(factory, ctx, ix, cy, fg_c, active)?,
                 "Bluetooth" => icons::draw_bluetooth(factory, ctx, ix, cy, fg_c)?,
@@ -3067,18 +3474,18 @@ impl IslandUi {
             let t_u16 = to_utf16(title);
             let s_u16 = to_utf16(sub);
             let text_r = if has_chevron {
-                rect.right - 26.0
+                rect.right - 22.0
             } else {
-                rect.right - 12.0
+                rect.right - 10.0
             };
             ctx.DrawText(
                 &t_u16,
-                &tf.tile_title,
+                &tf.cc_title,
                 &D2D_RECT_F {
-                    left: rect.left + 38.0,
-                    top: rect.top + 6.0,
+                    left: rect.left + 33.0,
+                    top: rect.top + 4.0,
                     right: text_r,
-                    bottom: rect.top + 25.0,
+                    bottom: rect.top + 18.0,
                 },
                 &fg_b,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -3086,12 +3493,12 @@ impl IslandUi {
             );
             ctx.DrawText(
                 &s_u16,
-                &tf.tile_sub,
+                &tf.cc_sub,
                 &D2D_RECT_F {
-                    left: rect.left + 38.0,
-                    top: rect.top + 22.0,
+                    left: rect.left + 33.0,
+                    top: rect.top + 16.0,
                     right: text_r,
-                    bottom: rect.bottom - 5.0,
+                    bottom: rect.bottom - 3.0,
                 },
                 &sub_b,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -3108,17 +3515,17 @@ impl IslandUi {
                     ctx.FillEllipse(
                         &D2D1_ELLIPSE {
                             point: Vector2 {
-                                X: rect.right - 16.0,
+                                X: rect.right - 13.0,
                                 Y: cy,
                             },
-                            radiusX: 11.0,
-                            radiusY: 11.0,
+                            radiusX: 9.0,
+                            radiusY: 9.0,
                         },
                         &pill_b,
                     );
                 }
                 let chev_c = if arrow_hovered { fg_c } else { sub_c };
-                icons::draw_chevron(factory, ctx, rect.right - 16.0, cy, true, 3.6, chev_c)?;
+                icons::draw_chevron(factory, ctx, rect.right - 13.0, cy, true, 3.2, chev_c)?;
             }
         }
         Ok(())
@@ -3157,9 +3564,9 @@ impl IslandUi {
                 &lbl_u16,
                 &tf.slider_label,
                 &D2D_RECT_F {
-                    left: cl + 26.0,
+                    left: cl + 22.0,
                     top: y - 2.0,
-                    right: cl + 98.0,
+                    right: cl + 86.0,
                     bottom: y + 18.0,
                 },
                 &muted,
@@ -3167,8 +3574,8 @@ impl IslandUi {
                 DWRITE_MEASURING_MODE_NATURAL,
             );
 
-            let track_l = cl + 102.0;
-            let track_r = cr - 42.0;
+            let track_l = cl + 90.0;
+            let track_r = cr - 36.0;
             let track_t = cy - 3.0;
             ctx.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
@@ -3205,7 +3612,7 @@ impl IslandUi {
                 &pct_u16,
                 &tf.slider_val,
                 &D2D_RECT_F {
-                    left: cr - 40.0,
+                    left: cr - 32.0,
                     top: y - 2.0,
                     right: cr,
                     bottom: y + 18.0,
@@ -3393,11 +3800,12 @@ impl IslandUi {
                 );
             }
 
+            let cal_h = self.calendar_panel_height();
             ctx.DrawLine(
-                Vector2 { X: div_x, Y: 54.0 },
+                Vector2 { X: div_x, Y: 50.0 },
                 Vector2 {
                     X: div_x,
-                    Y: CAL_HEIGHT - 24.0,
+                    Y: cal_h - 20.0,
                 },
                 &divider,
                 1.0,
@@ -3415,9 +3823,9 @@ impl IslandUi {
                 &tf.timer_hint,
                 &D2D_RECT_F {
                     left: div_x + 12.0,
-                    top: 62.0,
+                    top: 58.0,
                     right: rx - 16.0,
-                    bottom: 84.0,
+                    bottom: 80.0,
                 },
                 &muted,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -3432,9 +3840,9 @@ impl IslandUi {
                 &tf.timer_big,
                 &D2D_RECT_F {
                     left: div_x + 12.0,
-                    top: 84.0,
+                    top: 80.0,
                     right: rx - 16.0,
-                    bottom: 142.0,
+                    bottom: 136.0,
                 },
                 &fg,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -3443,15 +3851,15 @@ impl IslandUi {
 
             let btn_rect = D2D_RECT_F {
                 left: rc - 66.0,
-                top: 152.0,
+                top: 146.0,
                 right: rc + 44.0,
-                bottom: 198.0,
+                bottom: 190.0,
             };
             ctx.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
                     rect: btn_rect,
-                    radiusX: 23.0,
-                    radiusY: 23.0,
+                    radiusX: 22.0,
+                    radiusY: 22.0,
                 },
                 &active_bg,
             );
@@ -3503,9 +3911,9 @@ impl IslandUi {
                 let x0 = px0 + i as f32 * (pw + pgap);
                 let pr = D2D_RECT_F {
                     left: x0,
-                    top: 214.0,
+                    top: 204.0,
                     right: x0 + pw,
-                    bottom: 244.0,
+                    bottom: 232.0,
                 };
                 let active = self.timer_preset_min == pmin;
                 if active {
@@ -3540,11 +3948,11 @@ impl IslandUi {
         alpha: f32,
     ) -> Result<()> {
         let (lx, rx) = span;
-        let cl = lx + 16.0;
-        let cr = rx - 16.0;
-        let gap = 8.0;
+        let cl = lx + 12.0;
+        let cr = rx - 12.0;
+        let gap = 6.0;
         let tw = (cr - cl - gap) * 0.5;
-        let th = 54.0;
+        let tw3 = (cr - cl - gap * 2.0) / 3.0;
         let s = &self.system;
 
         let cpu_val = format!("{}%", s.cpu_percent);
@@ -3566,48 +3974,56 @@ impl IslandUi {
                 "Busy"
             }
         });
-        let net_txt = format!(
-            "↓ {}/s   ↑ {}/s",
-            format_bytes(s.net_down_bps),
-            format_bytes(s.net_up_bps)
-        );
+        let net_val = format_bytes(s.net_down_bps);
+        let net_det = format!("↑ {}/s", format_bytes(s.net_up_bps));
 
-        let tiles = [
+        let row1 = [
             (
                 cl,
-                48.0,
+                46.0,
                 tw,
-                th,
-                "PROCESSOR",
+                86.0,
+                "Processor",
                 cpu_val.as_str(),
                 cpu_det.as_str(),
             ),
             (
                 cl + tw + gap,
-                48.0,
+                46.0,
                 tw,
-                th,
-                "MEMORY",
+                86.0,
+                "Memory",
                 mem_val.as_str(),
                 mem_det.as_str(),
             ),
+        ];
+        let row2 = [
             (
                 cl,
-                48.0 + th + gap,
-                tw,
-                th,
-                "STORAGE",
+                138.0,
+                tw3,
+                76.0,
+                "Storage",
                 disk_val.as_str(),
                 disk_det.as_str(),
             ),
             (
-                cl + tw + gap,
-                48.0 + th + gap,
-                tw,
-                th,
+                cl + tw3 + gap,
+                138.0,
+                tw3,
+                76.0,
                 "GPU",
                 gpu_val.as_str(),
                 gpu_det.unwrap_or("No counter"),
+            ),
+            (
+                cl + (tw3 + gap) * 2.0,
+                138.0,
+                tw3,
+                76.0,
+                "Network",
+                net_val.as_str(),
+                net_det.as_str(),
             ),
         ];
 
@@ -3619,7 +4035,7 @@ impl IslandUi {
             let border =
                 ctx.CreateSolidColorBrush(&with_alpha(self.palette.tile_border, alpha), None)?;
 
-            for (x, y, w, h, lbl, val, det) in tiles {
+            for (x, y, w, h, lbl, val, det) in row1 {
                 let rr = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
                         left: x,
@@ -3634,12 +4050,12 @@ impl IslandUi {
                 ctx.DrawRoundedRectangle(&rr, &border, 1.0, None);
                 ctx.DrawText(
                     &to_utf16(lbl),
-                    &tf.small,
+                    &tf.tile_sub,
                     &D2D_RECT_F {
                         left: x + 10.0,
-                        top: y + 4.0,
-                        right: x + w - 8.0,
-                        bottom: y + 18.0,
+                        top: y + 8.0,
+                        right: x + w - 10.0,
+                        bottom: y + 22.0,
                     },
                     &muted,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -3650,9 +4066,9 @@ impl IslandUi {
                     &tf.metric_big,
                     &D2D_RECT_F {
                         left: x + 10.0,
-                        top: y + 17.0,
-                        right: x + w - 8.0,
-                        bottom: y + 39.0,
+                        top: y + 36.0,
+                        right: x + w - 10.0,
+                        bottom: y + 62.0,
                     },
                     &fg,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -3660,12 +4076,12 @@ impl IslandUi {
                 );
                 ctx.DrawText(
                     &to_utf16(det),
-                    &tf.tile_sub,
+                    &tf.cc_sub,
                     &D2D_RECT_F {
                         left: x + 10.0,
-                        top: y + 37.0,
-                        right: x + w - 8.0,
-                        bottom: y + h - 4.0,
+                        top: y + 62.0,
+                        right: x + w - 10.0,
+                        bottom: y + h - 7.0,
                     },
                     &muted,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -3673,46 +4089,59 @@ impl IslandUi {
                 );
             }
 
-            // Full-width network rate strip
-            let ny = 48.0 + (th + gap) * 2.0;
-            let nrr = D2D1_ROUNDED_RECT {
-                rect: D2D_RECT_F {
-                    left: cl,
-                    top: ny,
-                    right: cr,
-                    bottom: ny + 48.0,
-                },
-                radiusX: 12.0,
-                radiusY: 12.0,
-            };
-            ctx.FillRoundedRectangle(&nrr, &bg);
-            ctx.DrawRoundedRectangle(&nrr, &border, 1.0, None);
-            ctx.DrawText(
-                &to_utf16("NETWORK"),
-                &tf.small,
-                &D2D_RECT_F {
-                    left: cl + 10.0,
-                    top: ny + 4.0,
-                    right: cr - 10.0,
-                    bottom: ny + 18.0,
-                },
-                &muted,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
-            ctx.DrawText(
-                &to_utf16(&net_txt),
-                &tf.cal_month,
-                &D2D_RECT_F {
-                    left: cl + 10.0,
-                    top: ny + 20.0,
-                    right: cr - 10.0,
-                    bottom: ny + 42.0,
-                },
-                &fg,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP,
-                DWRITE_MEASURING_MODE_NATURAL,
-            );
+            for (x, y, w, h, lbl, val, det) in row2 {
+                let rr = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F {
+                        left: x,
+                        top: y,
+                        right: x + w,
+                        bottom: y + h,
+                    },
+                    radiusX: 12.0,
+                    radiusY: 12.0,
+                };
+                ctx.FillRoundedRectangle(&rr, &bg);
+                ctx.DrawRoundedRectangle(&rr, &border, 1.0, None);
+                ctx.DrawText(
+                    &to_utf16(lbl),
+                    &tf.slider_label,
+                    &D2D_RECT_F {
+                        left: x + 9.0,
+                        top: y + 7.0,
+                        right: x + w - 9.0,
+                        bottom: y + 20.0,
+                    },
+                    &muted,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+                ctx.DrawText(
+                    &to_utf16(val),
+                    &tf.metric_compact,
+                    &D2D_RECT_F {
+                        left: x + 9.0,
+                        top: y + 32.0,
+                        right: x + w - 9.0,
+                        bottom: y + 54.0,
+                    },
+                    &fg,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+                ctx.DrawText(
+                    &to_utf16(det),
+                    &tf.cc_sub,
+                    &D2D_RECT_F {
+                        left: x + 9.0,
+                        top: y + 54.0,
+                        right: x + w - 9.0,
+                        bottom: y + h - 6.0,
+                    },
+                    &muted,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    DWRITE_MEASURING_MODE_NATURAL,
+                );
+            }
         }
         Ok(())
     }
@@ -3729,7 +4158,7 @@ impl IslandUi {
         let cl = lx + 16.0;
         let cr = rx - 16.0;
         let list_top = 48.0;
-        let list_bottom = DEV_HEIGHT - 14.0;
+        let list_bottom = DEV_HEIGHT - 18.0;
         let fg_c = with_alpha(self.palette.text, alpha);
         let muted_c = with_alpha(self.palette.text_muted, alpha);
 
@@ -3897,8 +4326,8 @@ impl IslandUi {
     ) -> Result<()> {
         let (lx, rx) = span;
         let cx = (lx + rx) * 0.5;
-        let cl = lx + 16.0;
-        let cr = rx - 16.0;
+        let cl = lx + 14.0;
+        let cr = rx - 14.0;
         let fg_c = with_alpha(self.palette.text, alpha);
         let muted_c = with_alpha(self.palette.text_muted, alpha);
         let inv_c = with_alpha(self.palette.active_fg, alpha);
@@ -3924,8 +4353,8 @@ impl IslandUi {
 
             // Optional ambient glow behind album art matching `bloom-media-ambience-enabled`
             let is_compact = self.settings.media_layout == MediaLayout::Compact;
-            let art_size = if is_compact { 38.0 } else { 52.0 };
-            let art_top = if is_compact { 50.0 } else { 44.0 };
+            let art_size = if is_compact { 38.0 } else { 44.0 };
+            let art_top = 42.0;
             let art_r = D2D_RECT_F {
                 left: cl,
                 top: art_top,
@@ -3957,8 +4386,8 @@ impl IslandUi {
             ctx.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
                     rect: art_r,
-                    radiusX: if is_compact { 8.0 } else { 10.0 },
-                    radiusY: if is_compact { 8.0 } else { 10.0 },
+                    radiusX: if is_compact { 8.0 } else { 9.0 },
+                    radiusY: if is_compact { 8.0 } else { 9.0 },
                 },
                 &tile_bg,
             );
@@ -3988,8 +4417,8 @@ impl IslandUi {
                 &D2D_RECT_F {
                     left: text_l,
                     top: art_top + 2.0,
-                    right: cr - 34.0,
-                    bottom: art_top + 24.0,
+                    right: cr - 32.0,
+                    bottom: art_top + 22.0,
                 },
                 &fg,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -4001,15 +4430,15 @@ impl IslandUi {
                 &D2D_RECT_F {
                     left: text_l,
                     top: art_top + 20.0,
-                    right: cr - 34.0,
-                    bottom: art_top + 40.0,
+                    right: cr - 32.0,
+                    bottom: art_top + 38.0,
                 },
                 &muted,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 DWRITE_MEASURING_MODE_NATURAL,
             );
             if self.settings.visualizer_enabled {
-                self.draw_visualizer_bars(ctx, cr - 26.0, 70.0, 22.0, alpha)?;
+                self.draw_visualizer_bars(ctx, cr - 24.0, art_top + art_size * 0.5, 18.0, alpha)?;
             }
 
             // Seek bar
@@ -4024,9 +4453,9 @@ impl IslandUi {
                 &D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
                         left: cl,
-                        top: 108.0,
+                        top: 94.0,
                         right: cr,
-                        bottom: 112.0,
+                        bottom: 98.0,
                     },
                     radiusX: 2.0,
                     radiusY: 2.0,
@@ -4038,9 +4467,9 @@ impl IslandUi {
                     &D2D1_ROUNDED_RECT {
                         rect: D2D_RECT_F {
                             left: cl,
-                            top: 108.0,
+                            top: 94.0,
                             right: cl + (cr - cl) * frac,
-                            bottom: 112.0,
+                            bottom: 98.0,
                         },
                         radiusX: 2.0,
                         radiusY: 2.0,
@@ -4048,15 +4477,16 @@ impl IslandUi {
                     &fg,
                 );
             }
+            let my = 115.0;
             if self.media.duration_ms > 0 {
                 ctx.DrawText(
                     &to_utf16(&format_ms(self.media.position_ms)),
                     &tf.small,
                     &D2D_RECT_F {
                         left: cl,
-                        top: 114.0,
+                        top: my - 8.0,
                         right: cl + 60.0,
-                        bottom: 128.0,
+                        bottom: my + 8.0,
                     },
                     &muted,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -4067,9 +4497,9 @@ impl IslandUi {
                     &tf.small_right,
                     &D2D_RECT_F {
                         left: cr - 60.0,
-                        top: 114.0,
+                        top: my - 8.0,
                         right: cr,
-                        bottom: 128.0,
+                        bottom: my + 8.0,
                     },
                     &muted,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,
@@ -4077,22 +4507,21 @@ impl IslandUi {
                 );
             }
 
-            let my = 144.0;
-            icons::draw_skip(factory, ctx, cx - 46.0, my, false, fg_c)?;
+            icons::draw_skip(factory, ctx, cx - 38.0, my, false, fg_c)?;
             ctx.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: Vector2 { X: cx, Y: my },
-                    radiusX: 19.0,
-                    radiusY: 19.0,
+                    radiusX: 14.0,
+                    radiusY: 14.0,
                 },
                 &active_bg,
             );
             if self.media.is_playing {
-                icons::draw_pause(ctx, cx, my, 12.0, inv_c)?;
+                icons::draw_pause(ctx, cx, my, 9.0, inv_c)?;
             } else {
-                icons::draw_play(factory, ctx, cx, my, 12.0, inv_c)?;
+                icons::draw_play(factory, ctx, cx, my, 9.0, inv_c)?;
             }
-            icons::draw_skip(factory, ctx, cx + 46.0, my, true, fg_c)?;
+            icons::draw_skip(factory, ctx, cx + 38.0, my, true, fg_c)?;
         }
         Ok(())
     }
@@ -4122,7 +4551,7 @@ impl IslandUi {
             icons::draw_chevron(factory, ctx, cl + 6.0, cy, false, 4.5, fg_c)?;
             ctx.DrawText(
                 &to_utf16(title),
-                &tf.cal_month,
+                &tf.heading,
                 &D2D_RECT_F {
                     left: cl + 22.0,
                     top: 10.0,
@@ -5116,6 +5545,15 @@ pub fn first_weekday_monday(year: i32, month: u32) -> u32 {
     ((dow_sun + 6) % 7) as u32
 }
 
+pub fn calendar_rows(year: i32, month: u32, monday_first: bool) -> u32 {
+    let first_dow = if monday_first {
+        first_weekday_monday(year, month)
+    } else {
+        (first_weekday_monday(year, month) + 1) % 7
+    };
+    (first_dow + days_in_month(year, month)).div_ceil(7)
+}
+
 fn to_utf16(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
@@ -5255,7 +5693,7 @@ mod tests {
         ui.set_expanded(true);
         let (_, tlx, trx, _, th) = ui.target_notch_span_dip();
         assert!(trx - tlx >= CAL_WIDTH - 0.5);
-        assert!(th >= CAL_HEIGHT - 0.5);
+        assert!(th >= ui.calendar_panel_height() - 0.5);
 
         assert_eq!(format_net_compact(0), "0K");
         assert_eq!(format_net_compact(42 * 1024), "42K");
@@ -5296,9 +5734,15 @@ mod tests {
             },
         ));
         assert!(!ui.is_agent_animating());
-        let (w_toast, h_toast, _, _) = ui.target_dims();
-        assert_eq!(w_toast, AGENT_TOAST_WIDTH);
-        assert_eq!(h_toast, AGENT_TOAST_HEIGHT);
+        let (w_toast, h_toast, _, a_toast) = ui.target_dims();
+        assert_eq!(w_toast, COLLAPSED_AGENT_WIDTH);
+        assert_eq!(h_toast, COLLAPSED_HEIGHT);
+        assert_eq!(a_toast, 1.0);
+
+        ui.set_hovered(true);
+        let (_, _, _, a_hover) = ui.target_dims();
+        assert_eq!(a_hover, 1.0);
+        ui.set_hovered(false);
 
         assert!(ui.agents.dismiss_primary());
         assert!(ui.active_agent().is_none());

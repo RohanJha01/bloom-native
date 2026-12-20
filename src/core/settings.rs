@@ -498,7 +498,7 @@ impl Default for BloomSettings {
             timer_sound_enabled: true,
             theme_mode: ThemeMode::Dark,
             theme_color: "#007aff".to_string(),
-            theme_opacity: 0.84,
+            theme_opacity: 0.80,
             theme_saturation: 0.50,
             theme_brightness: 0.15,
             corners_enabled: false,
@@ -939,7 +939,8 @@ impl BloomSettings {
 
     pub fn resolve_palette(&self) -> ThemePalette {
         let op = self.theme_opacity.clamp(0.25, 1.0);
-        let op_exp = (op + 0.08).min(0.96);
+        // Hovering or expanding always transitions to full 100% opacity.
+        let op_exp = 1.0;
         let custom_rgb = parse_hex_rgb(&self.theme_color).unwrap_or((0.0, 0.48, 1.0));
         let accent_rgb = match self.theme_mode {
             ThemeMode::Adaptive => read_windows_accent_rgb().unwrap_or(custom_rgb),
@@ -949,17 +950,17 @@ impl BloomSettings {
         match self.theme_mode {
             ThemeMode::Light => ThemePalette {
                 is_light: true,
-                bg_rgb: (0.95, 0.95, 0.97),
+                bg_rgb: (0.961, 0.961, 0.969), // rgb(245, 245, 247)
                 collapsed_alpha: op,
                 expanded_alpha: op_exp,
-                text: rgba(0.09, 0.09, 0.11, 0.96),
-                text_muted: rgba(0.18, 0.18, 0.22, 0.62),
-                tile_bg: rgba(0.0, 0.0, 0.0, 0.055),
-                tile_hover: rgba(0.0, 0.0, 0.0, 0.11),
+                text: rgba(0.110, 0.110, 0.118, 1.0), // #1c1c1e
+                text_muted: rgba(0.110, 0.110, 0.118, 0.65),
+                tile_bg: rgba(0.0, 0.0, 0.0, 0.04),
+                tile_hover: rgba(0.0, 0.0, 0.0, 0.09),
                 tile_border: rgba(0.0, 0.0, 0.0, 0.12),
-                active_bg: rgba(0.08, 0.08, 0.10, 0.94),
-                active_fg: rgba(1.0, 1.0, 1.0, 0.98),
-                accent: rgba(accent_rgb.0, accent_rgb.1, accent_rgb.2, 0.95),
+                active_bg: rgba(0.08, 0.08, 0.10, 0.96),
+                active_fg: rgba(1.0, 1.0, 1.0, 1.0),
+                accent: rgba(accent_rgb.0, accent_rgb.1, accent_rgb.2, 0.98),
                 divider: rgba(0.0, 0.0, 0.0, 0.10),
                 rim_light: (0.0, 0.0, 0.0),
             },
@@ -1010,18 +1011,18 @@ impl BloomSettings {
             }
             ThemeMode::Dark => ThemePalette {
                 is_light: false,
-                bg_rgb: (0.03, 0.035, 0.045),
+                bg_rgb: (0.0, 0.0, 0.0),
                 collapsed_alpha: op,
                 expanded_alpha: op_exp,
-                text: rgba(1.0, 1.0, 1.0, 0.96),
-                text_muted: rgba(0.90, 0.91, 0.95, 0.58),
-                tile_bg: rgba(1.0, 1.0, 1.0, 0.055),
-                tile_hover: rgba(1.0, 1.0, 1.0, 0.12),
-                tile_border: rgba(1.0, 1.0, 1.0, 0.12),
+                text: rgba(1.0, 1.0, 1.0, 1.0),
+                text_muted: rgba(1.0, 1.0, 1.0, 0.60),
+                tile_bg: rgba(1.0, 1.0, 1.0, 0.04),
+                tile_hover: rgba(1.0, 1.0, 1.0, 0.10),
+                tile_border: rgba(1.0, 1.0, 1.0, 0.10),
                 active_bg: rgba(1.0, 1.0, 1.0, 0.98),
-                active_fg: rgba(0.07, 0.07, 0.09, 1.0),
+                active_fg: rgba(0.05, 0.05, 0.06, 1.0),
                 accent: rgba(0.24, 0.86, 0.45, 0.95),
-                divider: rgba(1.0, 1.0, 1.0, 0.09),
+                divider: rgba(1.0, 1.0, 1.0, 0.08),
                 rim_light: (1.0, 1.0, 1.0),
             },
         }

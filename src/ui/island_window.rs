@@ -132,7 +132,7 @@ impl WindowState {
     fn sync_agent_timer(&mut self) {
         if let Some(ms) = self.ui.next_agent_expiry_ms() {
             unsafe {
-                let _ = SetTimer(Some(self.hwnd), AGENT_EXPIRY_TIMER_ID, ms, None);
+                let _ = SetTimer(Some(self.hwnd), AGENT_EXPIRY_TIMER_ID, ms + 25, None);
             }
             self.agent_timer_active = true;
         } else if self.agent_timer_active {
@@ -594,11 +594,9 @@ impl WindowState {
                     if self.ui.settings.agent_alerts_enabled
                         && self.ui.settings.agent_sound_enabled
                         && ev.state.is_toast() =>
-                unsafe {
-                    let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
-                        windows::Win32::UI::WindowsAndMessaging::MB_OK,
-                    );
-                },
+                {
+                    play_sweet_jingle();
+                }
                 _ => {}
             }
             let is_peek_trigger = matches!(ev, BackendEvent::Media(_) | BackendEvent::Battery(_))
@@ -1469,4 +1467,66 @@ unsafe extern "system" fn wnd_proc(
     }
 
     DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+fn play_sweet_jingle() {
+    #[link(name = "winmm")]
+    extern "system" {
+        fn PlaySoundW(psz_sound: *const u8, hmod: isize, fdw_sound: u32) -> i32;
+    }
+    const SND_MEMORY: u32 = 0x0004;
+    const SND_ASYNC: u32 = 0x0001;
+    const SND_NODEFAULT: u32 = 0x0002;
+
+    static WAV: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let wav = WAV.get_or_init(build_sweet_chime_wav);
+    unsafe {
+        let _ = PlaySoundW(wav.as_ptr(), 0, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
+    }
+}
+
+fn build_sweet_chime_wav() -> Vec<u8> {
+    let sample_rate = 44_100u32;
+    let total_secs = 0.58f32;
+    let num_samples = (sample_rate as f32 * total_secs) as usize;
+    let notes: [(f32, f32, f32); 3] = [
+        (0.00, 1046.5, 0.20), // C6
+        (0.09, 1318.5, 0.18), // E6
+        (0.18, 1568.0, 0.16), // G6
+    ];
+
+    let data_bytes = (num_samples * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+
+    for i in 0..num_samples {
+        let t = i as f32 / sample_rate as f32;
+        let mut s = 0.0f32;
+        for &(start, freq, amp) in &notes {
+            if t >= start {
+                let dt = t - start;
+                let attack = (dt / 0.008).min(1.0);
+                let decay = (-dt * 7.5).exp();
+                let env = attack * decay;
+                let tone = (2.0 * std::f32::consts::PI * freq * dt).sin()
+                    + 0.22 * (4.0 * std::f32::consts::PI * freq * dt).sin();
+                s += tone * env * amp;
+            }
+        }
+        let sample = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+    wav
 }

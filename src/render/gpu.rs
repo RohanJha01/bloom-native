@@ -25,10 +25,10 @@ use windows::Win32::Graphics::DirectComposition::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED,
-    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_BOLD,
-    DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
-    DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_MEDIUM,
+    DWRITE_FONT_WEIGHT_REGULAR, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING,
+    DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
@@ -49,6 +49,8 @@ pub struct TextFormats {
     pub stat_right: IDWriteTextFormat,
     pub tile_title: IDWriteTextFormat,
     pub tile_sub: IDWriteTextFormat,
+    pub cc_title: IDWriteTextFormat,
+    pub cc_sub: IDWriteTextFormat,
     pub slider_label: IDWriteTextFormat,
     pub slider_val: IDWriteTextFormat,
     pub cal_month: IDWriteTextFormat,
@@ -58,6 +60,8 @@ pub struct TextFormats {
     pub timer_big: IDWriteTextFormat,
     pub button_bold: IDWriteTextFormat,
     pub preset: IDWriteTextFormat,
+    pub agent_status: IDWriteTextFormat,
+    pub agent_elapsed: IDWriteTextFormat,
     pub media_title: IDWriteTextFormat,
     pub media_sub: IDWriteTextFormat,
     pub small: IDWriteTextFormat,
@@ -65,18 +69,46 @@ pub struct TextFormats {
     pub small_right: IDWriteTextFormat,
     pub heading: IDWriteTextFormat,
     pub metric_big: IDWriteTextFormat,
+    pub metric_compact: IDWriteTextFormat,
+}
+
+fn pick_ui_font_family(factory: &IDWriteFactory) -> windows::core::PCWSTR {
+    unsafe {
+        let mut collection = None;
+        if factory
+            .GetSystemFontCollection(&mut collection, false)
+            .is_ok()
+        {
+            if let Some(col) = collection {
+                for name in [
+                    w!("Inter"),
+                    w!("Inter Variable"),
+                    w!("Segoe UI Variable Text"),
+                    w!("Segoe UI"),
+                ] {
+                    let mut idx = 0u32;
+                    let mut exists = windows::core::BOOL(0);
+                    if col.FindFamilyName(name, &mut idx, &mut exists).is_ok() && exists.as_bool() {
+                        return name;
+                    }
+                }
+            }
+        }
+    }
+    w!("Segoe UI")
 }
 
 impl TextFormats {
     fn make(
         factory: &IDWriteFactory,
+        family: windows::core::PCWSTR,
         size: f32,
         weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
         align: windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT,
     ) -> Result<IDWriteTextFormat> {
         unsafe {
             let fmt = factory.CreateTextFormat(
-                w!("Segoe UI"),
+                family,
                 None,
                 weight,
                 DWRITE_FONT_STYLE_NORMAL,
@@ -92,131 +124,188 @@ impl TextFormats {
     }
 
     pub fn new(factory: &IDWriteFactory) -> Result<Self> {
+        let fam = pick_ui_font_family(factory);
         Ok(Self {
             clock: Self::make(
                 factory,
+                fam,
                 13.0,
-                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_FONT_WEIGHT_MEDIUM,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?,
             stat: Self::make(
                 factory,
-                11.5,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                fam,
+                11.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
             stat_right: Self::make(
                 factory,
-                11.5,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                fam,
+                11.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
             )?,
             tile_title: Self::make(
                 factory,
-                12.0,
+                fam,
+                11.5,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
             tile_sub: Self::make(
                 factory,
-                10.2,
-                DWRITE_FONT_WEIGHT_REGULAR,
+                fam,
+                9.5,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?,
+            cc_title: Self::make(
+                factory,
+                fam,
+                9.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?,
+            cc_sub: Self::make(
+                factory,
+                fam,
+                8.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
             slider_label: Self::make(
                 factory,
-                11.5,
-                DWRITE_FONT_WEIGHT_MEDIUM,
+                fam,
+                9.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
             slider_val: Self::make(
                 factory,
-                11.5,
+                fam,
+                9.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
             )?,
             cal_month: Self::make(
                 factory,
-                13.5,
-                DWRITE_FONT_WEIGHT_BOLD,
+                fam,
+                13.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
             cal_dow: Self::make(
                 factory,
-                10.5,
+                fam,
+                9.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?,
             cal_day: Self::make(
                 factory,
-                11.5,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                fam,
+                10.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?,
             timer_hint: Self::make(
                 factory,
-                11.0,
-                DWRITE_FONT_WEIGHT_MEDIUM,
+                fam,
+                10.0,
+                DWRITE_FONT_WEIGHT_REGULAR,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?,
             timer_big: Self::make(
                 factory,
-                38.0,
-                DWRITE_FONT_WEIGHT_BOLD,
+                fam,
+                36.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?,
             button_bold: Self::make(
                 factory,
-                13.0,
+                fam,
+                12.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?,
             preset: Self::make(
                 factory,
-                11.5,
+                fam,
+                10.0,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?,
+            agent_status: Self::make(
+                factory,
+                fam,
+                12.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?,
+            agent_elapsed: Self::make(
+                factory,
+                fam,
+                12.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
+                DWRITE_TEXT_ALIGNMENT_TRAILING,
+            )?,
             media_title: Self::make(
                 factory,
-                13.5,
+                fam,
+                12.5,
                 DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
             media_sub: Self::make(
                 factory,
-                11.5,
+                fam,
+                11.0,
                 DWRITE_FONT_WEIGHT_REGULAR,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
             small: Self::make(
                 factory,
-                10.5,
+                fam,
+                10.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
             small_center: Self::make(
                 factory,
-                10.5,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                fam,
+                10.0,
+                DWRITE_FONT_WEIGHT_MEDIUM,
                 DWRITE_TEXT_ALIGNMENT_CENTER,
             )?,
             small_right: Self::make(
                 factory,
-                10.5,
+                fam,
+                10.0,
                 DWRITE_FONT_WEIGHT_MEDIUM,
                 DWRITE_TEXT_ALIGNMENT_TRAILING,
             )?,
             heading: Self::make(
                 factory,
-                15.0,
-                DWRITE_FONT_WEIGHT_BOLD,
+                fam,
+                12.5,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
             metric_big: Self::make(
                 factory,
-                17.0,
-                DWRITE_FONT_WEIGHT_BOLD,
+                fam,
+                20.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                DWRITE_TEXT_ALIGNMENT_LEADING,
+            )?,
+            metric_compact: Self::make(
+                factory,
+                fam,
+                15.0,
+                DWRITE_FONT_WEIGHT_SEMI_BOLD,
                 DWRITE_TEXT_ALIGNMENT_LEADING,
             )?,
         })
