@@ -1,0 +1,25 @@
+# Rust build output
+/target
+/src-tauri
+
+# Logs
+logs
+*.log
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Local keys / tooling
+*.key
+*.key.pub
+.agents/*
+skills-lock.json
+.mimocode
