@@ -467,7 +467,11 @@ impl WindowState {
     fn drain_backend_events(&mut self) {
         let mut dirty = false;
         let mut animating_trigger = false;
+        let mut agent_changed = false;
         while let Some(ev) = self.backend.try_recv() {
+            if matches!(ev, BackendEvent::AgentAlert(_)) {
+                agent_changed = true;
+            }
             match ev {
                 BackendEvent::EdgeHover(true) => {
                     self.cancel_smart_hide_timer();
@@ -618,12 +622,19 @@ impl WindowState {
                 }
             }
         }
+        if self.ui.prune_agents() {
+            dirty = true;
+            animating_trigger = true;
+            agent_changed = true;
+        }
         if animating_trigger {
             self.begin_transition();
         } else if dirty && !self.ui.is_hidden() {
             self.needs_immediate_render = true;
         }
-        self.sync_agent_timer();
+        if agent_changed {
+            self.sync_agent_timer();
+        }
     }
 
     fn reposition_and_resize(&mut self, dpi: f32) {
@@ -1285,18 +1296,24 @@ unsafe extern "system" fn wnd_proc(
                     state.cancel_smart_hide_timer();
                 }
                 if state.ui.set_hovered(over_pill) {
-                    if over_pill
-                        && state.ui.is_collapsed_hovered()
-                        && state.ui.settings.status_widgets.uses_system_metrics()
-                    {
-                        let should_sample = state
-                            .last_hover_metrics
-                            .map(|t| t.elapsed() >= std::time::Duration::from_secs(2))
-                            .unwrap_or(true);
-                        if should_sample {
-                            state.last_hover_metrics = Some(Instant::now());
-                            state.backend.send(BackendCommand::SampleMetricsOnce);
+                    if over_pill {
+                        if state.ui.is_collapsed_hovered()
+                            && state.ui.settings.status_widgets.uses_system_metrics()
+                        {
+                            let should_sample = state
+                                .last_hover_metrics
+                                .map(|t| t.elapsed() >= std::time::Duration::from_secs(2))
+                                .unwrap_or(true);
+                            if should_sample {
+                                state.last_hover_metrics = Some(Instant::now());
+                                state.backend.send(BackendCommand::SampleMetricsOnce);
+                            }
                         }
+                    } else if (state.ui.is_overlapped()
+                        || state.ui.settings.notch_mode == crate::core::settings::NotchMode::Peek)
+                        && !state.ui.is_expanded()
+                    {
+                        state.arm_smart_hide_timer();
                     }
                     state.begin_transition();
                 }
@@ -1311,13 +1328,14 @@ unsafe extern "system" fn wnd_proc(
                 if state.ui.is_dragging() {
                     return LRESULT(0);
                 }
-                if state.ui.set_hovered(false) {
-                    if (state.ui.is_overlapped()
-                        || state.ui.settings.notch_mode == crate::core::settings::NotchMode::Peek)
-                        && !state.ui.is_expanded()
-                    {
-                        state.arm_smart_hide_timer();
-                    }
+                let changed = state.ui.set_hovered(false);
+                if (state.ui.is_overlapped()
+                    || state.ui.settings.notch_mode == crate::core::settings::NotchMode::Peek)
+                    && !state.ui.is_expanded()
+                {
+                    state.arm_smart_hide_timer();
+                }
+                if changed {
                     state.begin_transition();
                 }
                 return LRESULT(0);

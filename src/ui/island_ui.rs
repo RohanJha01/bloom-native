@@ -832,6 +832,8 @@ impl IslandUi {
             }
             BackendEvent::OutsideClick => {
                 if self.expanded && !self.is_text_input_active() {
+                    self.edge_hovered = false;
+                    self.hovered = false;
                     self.set_expanded(false)
                 } else {
                     false
@@ -5747,5 +5749,47 @@ mod tests {
         assert!(ui.agents.dismiss_primary());
         assert!(ui.active_agent().is_none());
         assert!(!ui.should_be_visible());
+    }
+
+    #[test]
+    fn agent_done_hides_over_fullscreen_and_outside_click_clears_hover() {
+        let mut ui = IslandUi::new(BloomSettings::default()); // Smart mode
+        ui.apply_backend_event(BackendEvent::NotchOverlap {
+            overlapped: true,
+            fullscreen: true,
+            corner_left_covered: true,
+            corner_right_covered: true,
+            any_app_visible: true,
+        });
+        assert!(!ui.should_be_visible());
+
+        // Done peeks over fullscreen app.
+        ui.apply_backend_event(BackendEvent::AgentAlert(
+            crate::core::agents::AgentAlertEvent {
+                agent: crate::core::agents::AgentKind::Antigravity,
+                state: crate::core::agents::AgentState::Done,
+                session_id: "agy-fs".to_string(),
+                title: "bloom".to_string(),
+                message: "Done".to_string(),
+            },
+        ));
+        assert!(ui.should_be_visible());
+
+        // Simulate expiry (as prune_agents does after TTL elapses).
+        assert!(ui.agents.dismiss_primary());
+        assert!(!ui.should_be_visible());
+        ui.apply_targets();
+        assert_eq!(ui.slide_y.target(), HIDDEN_SLIDE_Y);
+
+        // Outside click while expanded clears stuck edge_hovered/hovered so notch hides.
+        ui.apply_backend_event(BackendEvent::EdgeHover(true));
+        ui.set_hovered(true);
+        ui.set_expanded(true);
+        assert!(ui.should_be_visible());
+        assert!(ui.apply_backend_event(BackendEvent::OutsideClick));
+        assert!(!ui.edge_hovered);
+        assert!(!ui.hovered);
+        assert!(!ui.should_be_visible());
+        assert_eq!(ui.slide_y.target(), HIDDEN_SLIDE_Y);
     }
 }
