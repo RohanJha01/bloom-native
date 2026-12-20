@@ -26,6 +26,7 @@ use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows_numerics::{Matrix3x2, Vector2};
 
+use crate::core::agents::{AgentSession, AgentTracker};
 use crate::core::backend::{BackendEvent, MediaSnapshot};
 use crate::core::settings::{
     with_alpha, BloomSettings, MediaLayout, NotchMode, PanelKind, StatusWidget, ThemePalette,
@@ -50,8 +51,13 @@ const COLLAPSED_WIDTH: f32 = 140.0;
 const COLLAPSED_HEIGHT: f32 = 36.0;
 const COLLAPSED_MEDIA_WIDTH: f32 = 212.0;
 const COLLAPSED_TIMER_WIDTH: f32 = 198.0;
+const COLLAPSED_AGENT_WIDTH: f32 = 232.0;
 const COLLAPSED_HOVER_WIDTH: f32 = 166.0;
 const COLLAPSED_RADIUS: f32 = 18.0;
+
+const AGENT_TOAST_WIDTH: f32 = 316.0;
+const AGENT_TOAST_HEIGHT: f32 = 66.0;
+const AGENT_TOAST_RADIUS: f32 = 22.0;
 
 const CC_WIDTH: f32 = 412.0;
 const CC_HEIGHT: f32 = 270.0;
@@ -186,6 +192,7 @@ enum HitId {
     BtConnectBtn(usize),
     BtForgetBtn(usize),
     StatusWidget(StatusWidget),
+    AgentDismiss,
     PillBody,
 }
 
@@ -260,6 +267,10 @@ pub struct IslandUi {
     last_media_track_key: Option<String>,
     event_peek_until: Option<Instant>,
     low_battery_peeked: bool,
+
+    // AI agent alerts
+    agents: AgentTracker,
+    agent_phase: f32,
 
     // Pomodoro timer
     timer_preset_min: u32,
@@ -355,6 +366,8 @@ impl IslandUi {
             last_media_track_key: None,
             event_peek_until: None,
             low_battery_peeked: false,
+            agents: AgentTracker::default(),
+            agent_phase: 0.0,
             timer_preset_min: 25,
             timer_remaining_secs: 25 * 60,
             timer_running: false,
@@ -580,8 +593,43 @@ impl IslandUi {
         false
     }
 
+    pub fn active_agent(&self) -> Option<&AgentSession> {
+        if self.settings.agent_alerts_enabled {
+            self.agents.primary()
+        } else {
+            None
+        }
+    }
+
+    pub fn is_agent_animating(&self) -> bool {
+        !self.is_hidden()
+            && !self.expanded
+            && self.active_agent().is_some_and(|a| a.state.is_live())
+    }
+
+    pub fn next_agent_expiry_ms(&self) -> Option<u32> {
+        if self.settings.agent_alerts_enabled {
+            self.agents.next_expiry_ms()
+        } else {
+            None
+        }
+    }
+
+    pub fn prune_agents(&mut self) -> bool {
+        let changed = self.agents.prune();
+        if changed {
+            self.apply_targets();
+        }
+        changed
+    }
+
+    fn is_agent_toast_active(&self) -> bool {
+        !self.expanded && !self.hovered && self.active_agent().is_some_and(|a| a.state.is_toast())
+    }
+
     pub fn should_be_visible(&self) -> bool {
         let peek_event = self.event_peek_until.is_some_and(|t| Instant::now() < t);
+        let has_agent = self.active_agent().is_some();
         match self.settings.notch_mode {
             NotchMode::Fixed => !self.fullscreen || self.expanded || self.edge_hovered,
             NotchMode::Smart => {
@@ -591,6 +639,7 @@ impl IslandUi {
                     || self.expanded
                     || self.dragging_slider.is_some()
                     || peek_event
+                    || has_agent
             }
             NotchMode::Peek => {
                 self.edge_hovered
@@ -598,6 +647,7 @@ impl IslandUi {
                     || self.expanded
                     || self.dragging_slider.is_some()
                     || peek_event
+                    || has_agent
             }
         }
     }
@@ -745,6 +795,11 @@ impl IslandUi {
             BackendEvent::CitySearchResults(_)
             | BackendEvent::HudEdgeHover { .. }
             | BackendEvent::SettingsFileChanged => false,
+            BackendEvent::AgentAlert(ev) => {
+                self.agents.apply(ev);
+                self.apply_targets();
+                self.settings.agent_alerts_enabled
+            }
             BackendEvent::NotchOverlap {
                 overlapped,
                 fullscreen,
@@ -992,6 +1047,22 @@ impl IslandUi {
                 COLLAPSED_RADIUS,
                 (self.palette.collapsed_alpha + 0.04).min(0.96),
             )
+        } else if let Some(agent) = self.active_agent() {
+            if agent.state.is_toast() {
+                (
+                    AGENT_TOAST_WIDTH,
+                    AGENT_TOAST_HEIGHT,
+                    AGENT_TOAST_RADIUS,
+                    self.palette.expanded_alpha,
+                )
+            } else {
+                (
+                    COLLAPSED_AGENT_WIDTH,
+                    COLLAPSED_HEIGHT,
+                    COLLAPSED_RADIUS,
+                    self.palette.collapsed_alpha,
+                )
+            }
         } else if self.settings.music_enabled
             && self.settings.music_compact_notch
             && self.media.is_playing
@@ -1062,6 +1133,9 @@ impl IslandUi {
         let blend = (dt_secs * 18.0).clamp(0.0, 1.0);
         for i in 0..5 {
             self.vis_bars[i] += (self.vis_target[i] - self.vis_bars[i]) * blend;
+        }
+        if self.active_agent().is_some_and(|a| a.state.is_live()) {
+            self.agent_phase = (self.agent_phase + dt_secs * 5.2) % std::f32::consts::TAU;
         }
         active
     }
@@ -1152,6 +1226,17 @@ impl IslandUi {
                         rect,
                     });
                 }
+            }
+            if self.is_agent_toast_active() {
+                boxes.push(HitBox {
+                    id: HitId::AgentDismiss,
+                    rect: D2D_RECT_F {
+                        left: rx - 32.0,
+                        top: 20.0,
+                        right: rx - 8.0,
+                        bottom: 46.0,
+                    },
+                });
             }
             boxes.push(HitBox {
                 id: HitId::PillBody,
@@ -1743,13 +1828,21 @@ impl IslandUi {
             return (false, None);
         }
         if !self.expanded {
-            let widget_hit = self
+            let hit = self
                 .hit_boxes()
                 .into_iter()
                 .find(|b| contains(b.rect, x, y))
                 .map(|b| b.id);
-            if let Some(HitId::StatusWidget(w)) = widget_hit {
-                return self.open_panel_for_widget(w);
+            match hit {
+                Some(HitId::AgentDismiss) => {
+                    self.agents.dismiss_primary();
+                    self.apply_targets();
+                    return (true, None);
+                }
+                Some(HitId::StatusWidget(w)) => {
+                    return self.open_panel_for_widget(w);
+                }
+                _ => {}
             }
             self.set_expanded(true);
             return (true, None);
@@ -2198,7 +2291,124 @@ impl IslandUi {
             right: rx,
             bottom: COLLAPSED_HEIGHT,
         };
+        let hover_t = self.hover_t.value().clamp(0.0, 1.0);
+        let compact_alpha = alpha * (1.0 - hover_t);
+        let show_agent_toast =
+            compact_alpha > 0.02 && self.active_agent().is_some_and(|a| a.state.is_toast());
+
         unsafe {
+            if show_agent_toast {
+                if let Some(agent) = self.active_agent() {
+                    let (ar, ag, ab) = agent.agent.color();
+                    let badge_bg =
+                        ctx.CreateSolidColorBrush(&rgba_c(ar, ag, ab, 0.20 * compact_alpha), None)?;
+                    let badge_r = D2D_RECT_F {
+                        left: lx + 14.0,
+                        top: 17.0,
+                        right: lx + 46.0,
+                        bottom: 49.0,
+                    };
+                    ctx.FillRoundedRectangle(
+                        &D2D1_ROUNDED_RECT {
+                            rect: badge_r,
+                            radiusX: 10.0,
+                            radiusY: 10.0,
+                        },
+                        &badge_bg,
+                    );
+                    icons::draw_agent_icon(
+                        factory,
+                        ctx,
+                        lx + 30.0,
+                        33.0,
+                        16.0,
+                        &agent.agent,
+                        rgba_c(ar, ag, ab, compact_alpha),
+                    )?;
+
+                    let fg = ctx.CreateSolidColorBrush(
+                        &with_alpha(self.palette.text, compact_alpha),
+                        None,
+                    )?;
+                    let muted = ctx.CreateSolidColorBrush(
+                        &with_alpha(self.palette.text_muted, compact_alpha),
+                        None,
+                    )?;
+                    let title_str = format!("{} · {}", agent.agent.label(), agent.state.label());
+                    let sub_str = if agent.title.is_empty() {
+                        agent.message.clone()
+                    } else if agent.message.is_empty() {
+                        agent.title.clone()
+                    } else {
+                        format!("{} — {}", agent.title, agent.message)
+                    };
+                    ctx.DrawText(
+                        &to_utf16(&title_str),
+                        &tf.tile_title,
+                        &D2D_RECT_F {
+                            left: lx + 56.0,
+                            top: 15.0,
+                            right: rx - 34.0,
+                            bottom: 35.0,
+                        },
+                        &fg,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+                    ctx.DrawText(
+                        &to_utf16(&sub_str),
+                        &tf.tile_sub,
+                        &D2D_RECT_F {
+                            left: lx + 56.0,
+                            top: 33.0,
+                            right: rx - 34.0,
+                            bottom: 51.0,
+                        },
+                        &muted,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
+
+                    let x_hovered = self.hovered_hit == Some(HitId::AgentDismiss);
+                    if x_hovered {
+                        let hb = ctx.CreateSolidColorBrush(
+                            &with_alpha(self.palette.tile_hover, compact_alpha),
+                            None,
+                        )?;
+                        ctx.FillEllipse(
+                            &D2D1_ELLIPSE {
+                                point: Vector2 {
+                                    X: rx - 20.0,
+                                    Y: 33.0,
+                                },
+                                radiusX: 11.0,
+                                radiusY: 11.0,
+                            },
+                            &hb,
+                        );
+                    }
+                    icons::draw_close_x(
+                        factory,
+                        ctx,
+                        rx - 20.0,
+                        33.0,
+                        4.2,
+                        with_alpha(
+                            if x_hovered {
+                                self.palette.text
+                            } else {
+                                self.palette.text_muted
+                            },
+                            compact_alpha,
+                        ),
+                    )?;
+                }
+                if hover_t > 0.02 {
+                    self.draw_status_widgets_row(factory, ctx, tf, span, alpha * hover_t, hover_t)?;
+                }
+                return Ok(());
+            }
+
             let fg = ctx.CreateSolidColorBrush(&with_alpha(self.palette.text, alpha), None)?;
             let clock = to_utf16(&self.clock_text);
             ctx.DrawText(
@@ -2210,13 +2420,61 @@ impl IslandUi {
                 DWRITE_MEASURING_MODE_NATURAL,
             );
 
-            let hover_t = self.hover_t.value().clamp(0.0, 1.0);
             if hover_t > 0.02 {
                 self.draw_status_widgets_row(factory, ctx, tf, span, alpha * hover_t, hover_t)?;
             }
 
-            let compact_alpha = alpha * (1.0 - hover_t);
-            if compact_alpha > 0.02
+            if let Some(agent) = (compact_alpha > 0.02)
+                .then(|| self.active_agent())
+                .flatten()
+            {
+                let (ar, ag, ab) = agent.agent.color();
+                let pulse = 0.5 + 0.5 * self.agent_phase.sin();
+                let glow_b = ctx.CreateSolidColorBrush(
+                    &rgba_c(ar, ag, ab, (0.14 + 0.18 * pulse) * compact_alpha),
+                    None,
+                )?;
+                ctx.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: Vector2 {
+                            X: lx + 22.0,
+                            Y: COLLAPSED_HEIGHT * 0.5,
+                        },
+                        radiusX: 11.0,
+                        radiusY: 11.0,
+                    },
+                    &glow_b,
+                );
+                icons::draw_agent_icon(
+                    factory,
+                    ctx,
+                    lx + 22.0,
+                    COLLAPSED_HEIGHT * 0.5,
+                    13.5,
+                    &agent.agent,
+                    rgba_c(ar, ag, ab, compact_alpha),
+                )?;
+
+                // 3 smooth pulsing thinking dots on the right
+                let cy = COLLAPSED_HEIGHT * 0.5;
+                for i in 0..3 {
+                    let wave = (self.agent_phase - i as f32 * 0.9).sin();
+                    let dy = -wave * 2.2;
+                    let a = (0.45 + 0.55 * (0.5 + 0.5 * wave)) * compact_alpha;
+                    let dot_b = ctx.CreateSolidColorBrush(&rgba_c(ar, ag, ab, a), None)?;
+                    ctx.FillEllipse(
+                        &D2D1_ELLIPSE {
+                            point: Vector2 {
+                                X: rx - 30.0 + i as f32 * 7.5,
+                                Y: cy + dy,
+                            },
+                            radiusX: 2.3,
+                            radiusY: 2.3,
+                        },
+                        &dot_b,
+                    );
+                }
+            } else if compact_alpha > 0.02
                 && self.settings.music_enabled
                 && self.settings.music_compact_notch
                 && self.media.is_playing
@@ -5002,5 +5260,48 @@ mod tests {
         assert_eq!(format_net_compact(0), "0K");
         assert_eq!(format_net_compact(42 * 1024), "42K");
         assert_eq!(format_net_compact(2 * 1024 * 1024), "2.0M");
+    }
+
+    #[test]
+    fn agent_alerts_expand_peek_and_dismiss() {
+        let s = BloomSettings {
+            notch_mode: NotchMode::Peek,
+            ..BloomSettings::default()
+        };
+        let mut ui = IslandUi::new(s);
+        assert!(!ui.should_be_visible());
+
+        ui.apply_backend_event(BackendEvent::AgentAlert(
+            crate::core::agents::AgentAlertEvent {
+                agent: crate::core::agents::AgentKind::Antigravity,
+                state: crate::core::agents::AgentState::Thinking,
+                session_id: "agy-1".to_string(),
+                title: "bloom".to_string(),
+                message: "Thinking…".to_string(),
+            },
+        ));
+        assert!(ui.should_be_visible());
+        assert!(ui.is_agent_animating());
+        let (w_live, h_live, _, _) = ui.target_dims();
+        assert_eq!(w_live, COLLAPSED_AGENT_WIDTH);
+        assert_eq!(h_live, COLLAPSED_HEIGHT);
+
+        ui.apply_backend_event(BackendEvent::AgentAlert(
+            crate::core::agents::AgentAlertEvent {
+                agent: crate::core::agents::AgentKind::Antigravity,
+                state: crate::core::agents::AgentState::Done,
+                session_id: "agy-1".to_string(),
+                title: "bloom".to_string(),
+                message: "Finished".to_string(),
+            },
+        ));
+        assert!(!ui.is_agent_animating());
+        let (w_toast, h_toast, _, _) = ui.target_dims();
+        assert_eq!(w_toast, AGENT_TOAST_WIDTH);
+        assert_eq!(h_toast, AGENT_TOAST_HEIGHT);
+
+        assert!(ui.agents.dismiss_primary());
+        assert!(ui.active_agent().is_none());
+        assert!(!ui.should_be_visible());
     }
 }

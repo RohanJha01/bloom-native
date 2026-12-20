@@ -42,6 +42,7 @@ pub const WM_APP_OPEN_FOLDER: u32 = WM_APP + 4;
 pub const WM_APP_WEATHER_REFRESH: u32 = WM_APP + 5;
 pub const WM_APP_CITY_SEARCH: u32 = WM_APP + 6;
 pub const WM_APP_SETTINGS_RESTART: u32 = WM_APP + 7;
+pub const WM_APP_TEST_AGENT_ALERT: u32 = WM_APP + 8;
 
 const CITY_SEARCH_TIMER_ID: usize = 101;
 const CONTENT_TOP: f32 = 74.0;
@@ -113,6 +114,10 @@ enum CtrlId {
     WidgetSwap(StatusWidget),
     WidgetRemove(StatusWidget),
     WidgetAdd(StatusWidget),
+    AgentAlertsToggle,
+    AgentSoundToggle,
+    TestAgyAlert,
+    TestClaudeAlert,
     VolumeOverlayToggle,
     VolumeSide(HudSide),
     VolumeEdgeToggle,
@@ -120,6 +125,7 @@ enum CtrlId {
     BrightnessSide(HudSide),
     BrightnessEdgeToggle,
     DesktopCalendarToggle,
+    DesktopCalendarSimpleToggle,
     DesktopCalendarScaleSlider,
     DesktopCalendarSizePreset(u16),
     DesktopCalendarOpacitySlider,
@@ -426,6 +432,8 @@ impl SettingsState {
         if self.widgets_expanded {
             h += 136.0;
         }
+        // AGENT ALERTS: 3 rows
+        h += 14.0 + sec_h + row_h * 3.0;
         h + 24.0
     }
 
@@ -443,7 +451,7 @@ impl SettingsState {
             }
             Tab::Notch => self.notch_content_height(),
             Tab::Overlays => 24.0 + 6.0 * 46.0 + 34.0,
-            Tab::Desktop => 24.0 + 5.0 * 46.0 + 70.0,
+            Tab::Desktop => 24.0 + 6.0 * 46.0 + 70.0,
             Tab::About => 280.0,
         };
         (content_h - view_h).max(0.0)
@@ -649,6 +657,8 @@ impl SettingsState {
             Tab::Desktop => {
                 y += sec_h;
                 push_clipped(&mut hits, CtrlId::DesktopCalendarToggle, sw_rect(y));
+                y += row_h;
+                push_clipped(&mut hits, CtrlId::DesktopCalendarSimpleToggle, sw_rect(y));
                 y += row_h;
                 push_clipped(
                     &mut hits,
@@ -957,6 +967,32 @@ impl SettingsState {
                         px += pw + 8.0;
                     }
                 }
+                let card_h = 46.0 + if self.widgets_expanded { 136.0 } else { 0.0 };
+                y += card_h + 14.0 + sec_h;
+                push_clipped(&mut hits, CtrlId::AgentAlertsToggle, sw_rect(y));
+                y += row_h;
+                push_clipped(&mut hits, CtrlId::AgentSoundToggle, sw_rect(y));
+                y += row_h;
+                push_clipped(
+                    &mut hits,
+                    CtrlId::TestAgyAlert,
+                    D2D_RECT_F {
+                        left: cr - 186.0,
+                        top: y + 9.0,
+                        right: cr - 102.0,
+                        bottom: y + 35.0,
+                    },
+                );
+                push_clipped(
+                    &mut hits,
+                    CtrlId::TestClaudeAlert,
+                    D2D_RECT_F {
+                        left: cr - 94.0,
+                        top: y + 9.0,
+                        right: cr - 6.0,
+                        bottom: y + 35.0,
+                    },
+                );
             }
             Tab::About => {
                 hits.push(CtrlHit {
@@ -1169,6 +1205,11 @@ impl SettingsState {
                 self.save_and_notify();
                 self.render();
             }
+            CtrlId::DesktopCalendarSimpleToggle => {
+                self.settings.desktop_calendar_simple = !self.settings.desktop_calendar_simple;
+                self.save_and_notify();
+                self.render();
+            }
             CtrlId::DesktopCalendarSizePreset(pct) => {
                 self.settings.desktop_calendar_scale = (pct as f32 / 100.0).clamp(0.70, 1.60);
                 self.save_and_notify();
@@ -1269,6 +1310,32 @@ impl SettingsState {
                 self.save_and_notify();
                 self.render();
             }
+            CtrlId::AgentAlertsToggle => {
+                self.settings.agent_alerts_enabled = !self.settings.agent_alerts_enabled;
+                self.save_and_notify();
+                self.render();
+            }
+            CtrlId::AgentSoundToggle => {
+                self.settings.agent_sound_enabled = !self.settings.agent_sound_enabled;
+                self.save_and_notify();
+                self.render();
+            }
+            CtrlId::TestAgyAlert => unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(self.island_hwnd as *mut _)),
+                    WM_APP_TEST_AGENT_ALERT,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            },
+            CtrlId::TestClaudeAlert => unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(self.island_hwnd as *mut _)),
+                    WM_APP_TEST_AGENT_ALERT,
+                    WPARAM(1),
+                    LPARAM(0),
+                );
+            },
             CtrlId::OpenFolder => unsafe {
                 let _ = PostMessageW(
                     Some(HWND(self.island_hwnd as *mut _)),
@@ -2010,6 +2077,15 @@ fn draw_settings_ui(
                     "Notch-styled monthly calendar on your desktop",
                 )?;
                 draw_switch(ctx, y, settings.desktop_calendar_enabled)?;
+                y += row_h;
+
+                draw_row(
+                    ctx,
+                    y,
+                    "Simple view",
+                    "Show only day, date, and month in text",
+                )?;
+                draw_switch(ctx, y, settings.desktop_calendar_simple)?;
                 y += row_h;
 
                 let cal_pct = (settings.desktop_calendar_scale * 100.0).round() as u32;
@@ -2894,6 +2970,68 @@ fn draw_settings_ui(
                             px += pw + 8.0;
                         }
                     }
+                }
+
+                // AGENT ALERTS section
+                let card_h = 46.0 + if widgets_expanded { 136.0 } else { 0.0 };
+                y += card_h + 14.0;
+                draw_section(ctx, y, "AGENT ALERTS")?;
+                y += sec_h;
+                draw_row(
+                    ctx,
+                    y,
+                    "Agent alerts",
+                    "Antigravity (AGY), Claude Code, Codex & OpenCode",
+                )?;
+                draw_switch(ctx, y, settings.agent_alerts_enabled)?;
+                y += row_h;
+                draw_row(
+                    ctx,
+                    y,
+                    "Alert chime",
+                    "Play a soft chime when an agent finishes or asks",
+                )?;
+                draw_switch(ctx, y, settings.agent_sound_enabled)?;
+                y += row_h;
+                let hook_sub = format!(
+                    "Hook: http://127.0.0.1:{}/agent",
+                    crate::core::agents::AGENT_HOOK_PORT
+                );
+                draw_row(ctx, y, "Live preview", &hook_sub)?;
+                for (lbl, rect) in [
+                    (
+                        "Test AGY",
+                        D2D_RECT_F {
+                            left: cr - 186.0,
+                            top: y + 9.0,
+                            right: cr - 102.0,
+                            bottom: y + 35.0,
+                        },
+                    ),
+                    (
+                        "Test Claude",
+                        D2D_RECT_F {
+                            left: cr - 94.0,
+                            top: y + 9.0,
+                            right: cr - 6.0,
+                            bottom: y + 35.0,
+                        },
+                    ),
+                ] {
+                    let rr = D2D1_ROUNDED_RECT {
+                        rect,
+                        radiusX: 7.0,
+                        radiusY: 7.0,
+                    };
+                    ctx.FillRoundedRectangle(&rr, &tile_hover_b);
+                    ctx.DrawText(
+                        &u16_vec(lbl),
+                        &tf.small_center,
+                        &rect,
+                        &fg_b,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        DWRITE_MEASURING_MODE_NATURAL,
+                    );
                 }
             }
             Tab::About => {

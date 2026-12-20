@@ -464,11 +464,14 @@ pub struct BloomSettings {
     pub brightness_overlay_position: HudSide,
     pub brightness_edge_enabled: bool,
     pub desktop_calendar_enabled: bool,
+    pub desktop_calendar_simple: bool,
     pub desktop_calendar_x: Option<i32>,
     pub desktop_calendar_y: Option<i32>,
     pub desktop_calendar_scale: f32,
     pub desktop_calendar_opacity: f32,
     pub desktop_widgets_locked: bool,
+    pub agent_alerts_enabled: bool,
+    pub agent_sound_enabled: bool,
 }
 
 impl Default for BloomSettings {
@@ -518,11 +521,14 @@ impl Default for BloomSettings {
             brightness_overlay_position: HudSide::Right,
             brightness_edge_enabled: true,
             desktop_calendar_enabled: false,
+            desktop_calendar_simple: false,
             desktop_calendar_x: None,
             desktop_calendar_y: None,
             desktop_calendar_scale: 1.0,
             desktop_calendar_opacity: 0.90,
             desktop_widgets_locked: false,
+            agent_alerts_enabled: true,
+            agent_sound_enabled: false,
         }
     }
 }
@@ -697,6 +703,8 @@ impl BloomSettings {
             get_bool("bloom-brightness-edge-enabled", s.brightness_edge_enabled);
         s.desktop_calendar_enabled =
             get_bool("bloom-desktop-calendar-enabled", s.desktop_calendar_enabled);
+        s.desktop_calendar_simple =
+            get_bool("bloom-desktop-calendar-simple", s.desktop_calendar_simple);
         s.desktop_calendar_x = get_str("bloom-desktop-calendar-x").and_then(|x| x.parse().ok());
         s.desktop_calendar_y = get_str("bloom-desktop-calendar-y").and_then(|x| x.parse().ok());
         if let Some(v) = get_str("bloom-desktop-calendar-scale").and_then(|x| x.parse::<f32>().ok())
@@ -710,6 +718,8 @@ impl BloomSettings {
         }
         s.desktop_widgets_locked =
             get_bool("bloom-desktop-widgets-locked", s.desktop_widgets_locked);
+        s.agent_alerts_enabled = get_bool("bloom-agent-alerts-enabled", s.agent_alerts_enabled);
+        s.agent_sound_enabled = get_bool("bloom-agent-sound-enabled", s.agent_sound_enabled);
         if !map.contains_key("bloom-notch-panel-order-v2") {
             s.remember_panel = false;
             s.default_panel = PanelKind::Calendar;
@@ -859,6 +869,10 @@ impl BloomSettings {
             "bloom-desktop-calendar-enabled".into(),
             b(self.desktop_calendar_enabled),
         );
+        map.insert(
+            "bloom-desktop-calendar-simple".into(),
+            b(self.desktop_calendar_simple),
+        );
         if let Some(x) = self.desktop_calendar_x {
             map.insert("bloom-desktop-calendar-x".into(), s(&x.to_string()));
         }
@@ -882,6 +896,14 @@ impl BloomSettings {
         map.insert(
             "bloom-desktop-widgets-locked".into(),
             b(self.desktop_widgets_locked),
+        );
+        map.insert(
+            "bloom-agent-alerts-enabled".into(),
+            b(self.agent_alerts_enabled),
+        );
+        map.insert(
+            "bloom-agent-sound-enabled".into(),
+            b(self.agent_sound_enabled),
         );
         map.insert("bloom-notch-panel-order-v2".into(), b(true));
 
@@ -1266,6 +1288,8 @@ mod tests {
             desktop_calendar_scale: 1.25,
             desktop_calendar_opacity: 0.72,
             desktop_widgets_locked: true,
+            agent_alerts_enabled: false,
+            agent_sound_enabled: true,
             ..BloomSettings::default()
         };
         let json = st.to_json_string().unwrap();
@@ -1293,6 +1317,9 @@ mod tests {
         assert!((parsed.desktop_calendar_scale - 1.25).abs() < 0.01);
         assert!((parsed.desktop_calendar_opacity - 0.72).abs() < 0.01);
         assert!(parsed.desktop_widgets_locked);
+        assert!(BloomSettings::default().agent_alerts_enabled);
+        assert!(!parsed.agent_alerts_enabled);
+        assert!(parsed.agent_sound_enabled);
 
         // Pre-v2 settings migrate initial notch panel to Calendar.
         let legacy =

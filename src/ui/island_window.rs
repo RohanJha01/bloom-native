@@ -34,14 +34,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
+use crate::core::agents::AgentKind;
 use crate::core::backend::{BackendCommand, BackendEvent, BackendHandle, WM_APP_BACKEND_EVENT};
 use crate::core::settings::{BloomSettings, NotchMode, PanelKind};
 use crate::render::gpu::GpuRenderer;
 use crate::ui::corners::ScreenCorners;
 use crate::ui::desktop_widgets::{
-    DesktopWidgetManager, WM_APP_DESKTOP_CALENDAR_HIDE, WM_APP_DESKTOP_WIDGET_LOCK_TOGGLE,
-    WM_APP_DESKTOP_WIDGET_MOVED, WM_APP_DESKTOP_WIDGET_RESET, WM_APP_DESKTOP_WIDGET_RESIZED,
-    WM_APP_OPEN_SETTINGS,
+    DesktopWidgetManager, WM_APP_DESKTOP_CALENDAR_HIDE, WM_APP_DESKTOP_CALENDAR_SIMPLE_TOGGLE,
+    WM_APP_DESKTOP_WIDGET_LOCK_TOGGLE, WM_APP_DESKTOP_WIDGET_MOVED, WM_APP_DESKTOP_WIDGET_RESET,
+    WM_APP_DESKTOP_WIDGET_RESIZED, WM_APP_OPEN_SETTINGS,
 };
 use crate::ui::hud_overlay::{
     EdgeHudManager, WM_APP_HUD_SET_BRIGHTNESS, WM_APP_HUD_SET_VOLUME, WM_APP_HUD_SYNC_TIMER,
@@ -50,7 +51,7 @@ use crate::ui::hud_overlay::{
 use crate::ui::island_ui::{IslandUi, UiAction, ViewMode, WINDOW_HEIGHT_DIP, WINDOW_WIDTH_DIP};
 use crate::ui::settings_window::{
     SettingsWindow, WM_APP_CITY_SEARCH, WM_APP_OPEN_FOLDER, WM_APP_SETTINGS_CHANGED,
-    WM_APP_SETTINGS_QUIT, WM_APP_SETTINGS_RESTART, WM_APP_WEATHER_REFRESH,
+    WM_APP_SETTINGS_QUIT, WM_APP_SETTINGS_RESTART, WM_APP_TEST_AGENT_ALERT, WM_APP_WEATHER_REFRESH,
 };
 
 const CLOCK_TIMER_ID: usize = 2;
@@ -59,6 +60,7 @@ const POMODORO_TIMER_ID: usize = 4;
 const EDGE_DELAY_TIMER_ID: usize = 5;
 const HUD_AUTO_HIDE_TIMER_ID: usize = 6;
 const PEEK_EVENT_TIMER_ID: usize = 7;
+const AGENT_EXPIRY_TIMER_ID: usize = 8;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_APP_TRAY_ICON: u32 = WM_APP + 10;
 const TRAY_ICON_ID: u32 = 1;
@@ -86,6 +88,7 @@ struct WindowState {
     seen_initial_brightness: bool,
     hud_timer_active: bool,
     peek_timer_active: bool,
+    agent_timer_active: bool,
     tracking_leave: bool,
     region_is_expanded_for_anim: bool,
     needs_immediate_render: bool,
@@ -124,6 +127,20 @@ impl WindowState {
             let _ = SetTimer(Some(self.hwnd), PEEK_EVENT_TIMER_ID, ms.max(200), None);
         }
         self.peek_timer_active = true;
+    }
+
+    fn sync_agent_timer(&mut self) {
+        if let Some(ms) = self.ui.next_agent_expiry_ms() {
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), AGENT_EXPIRY_TIMER_ID, ms, None);
+            }
+            self.agent_timer_active = true;
+        } else if self.agent_timer_active {
+            unsafe {
+                let _ = KillTimer(Some(self.hwnd), AGENT_EXPIRY_TIMER_ID);
+            }
+            self.agent_timer_active = false;
+        }
     }
 
     fn apply_region(&mut self, region: (i32, i32, i32, i32)) {
@@ -573,6 +590,15 @@ impl WindowState {
                     }
                     self.desktop_widgets.update_z_order(self.any_app_visible);
                 }
+                BackendEvent::AgentAlert(ref ev)
+                    if self.ui.settings.agent_alerts_enabled
+                        && self.ui.settings.agent_sound_enabled
+                        && ev.state.is_toast() =>
+                unsafe {
+                    let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
+                        windows::Win32::UI::WindowsAndMessaging::MB_OK,
+                    );
+                },
                 _ => {}
             }
             let is_peek_trigger = matches!(ev, BackendEvent::Media(_) | BackendEvent::Battery(_))
@@ -599,6 +625,7 @@ impl WindowState {
         } else if dirty && !self.ui.is_hidden() {
             self.needs_immediate_render = true;
         }
+        self.sync_agent_timer();
     }
 
     fn reposition_and_resize(&mut self, dpi: f32) {
@@ -754,6 +781,10 @@ impl WindowState {
                 let _ = KillTimer(Some(self.hwnd), PEEK_EVENT_TIMER_ID);
                 self.peek_timer_active = false;
             }
+            if self.agent_timer_active {
+                let _ = KillTimer(Some(self.hwnd), AGENT_EXPIRY_TIMER_ID);
+                self.agent_timer_active = false;
+            }
         }
         self.desktop_widgets.destroy();
         self.hud_overlays.destroy();
@@ -861,6 +892,7 @@ pub fn run_island_window() -> Result<(), String> {
             seen_initial_brightness: false,
             hud_timer_active: false,
             peek_timer_active: false,
+            agent_timer_active: false,
             tracking_leave: false,
             region_is_expanded_for_anim: false,
             needs_immediate_render: false,
@@ -899,6 +931,7 @@ pub fn run_island_window() -> Result<(), String> {
             let st = &mut *state_ptr;
             let active_loop = st.ui.is_animating()
                 || st.ui.is_visualizer_active()
+                || st.ui.is_agent_animating()
                 || st.needs_immediate_render
                 || st.hud_overlays.is_animating();
             if active_loop {
@@ -928,7 +961,11 @@ pub fn run_island_window() -> Result<(), String> {
                     st.render_now();
                 }
 
-                if still_animating || hud_still_animating || st.ui.is_visualizer_active() {
+                if still_animating
+                    || hud_still_animating
+                    || st.ui.is_visualizer_active()
+                    || st.ui.is_agent_animating()
+                {
                     was_active = true;
                     let _ = DwmFlush();
                 } else {
@@ -1038,6 +1075,15 @@ unsafe extern "system" fn wnd_proc(
                 state.restart_app();
                 return LRESULT(0);
             }
+            WM_APP_TEST_AGENT_ALERT => {
+                let kind = if wparam.0 == 1 {
+                    AgentKind::Claude
+                } else {
+                    AgentKind::Antigravity
+                };
+                state.backend.send(BackendCommand::SimulateAgentAlert(kind));
+                return LRESULT(0);
+            }
             WM_APP_OPEN_SETTINGS => {
                 state.open_settings();
                 return LRESULT(0);
@@ -1101,6 +1147,24 @@ unsafe extern "system" fn wnd_proc(
                 state.ui.settings.desktop_calendar_y = None;
                 state.ui.settings.desktop_calendar_scale = 1.0;
                 state.ui.settings.desktop_calendar_opacity = 0.90;
+                let _ = state.ui.settings.save();
+                state.desktop_widgets.sync(
+                    state.hwnd,
+                    state.renderer.surface(),
+                    &state.ui.settings,
+                    state.any_app_visible,
+                    state.dpi,
+                );
+                if let Some(ref mut win) = state.settings_win {
+                    if win.is_alive() {
+                        win.sync_external(state.ui.settings.clone());
+                    }
+                }
+                return LRESULT(0);
+            }
+            WM_APP_DESKTOP_CALENDAR_SIMPLE_TOGGLE => {
+                state.ui.settings.desktop_calendar_simple =
+                    !state.ui.settings.desktop_calendar_simple;
                 let _ = state.ui.settings.save();
                 state.desktop_widgets.sync(
                     state.hwnd,
@@ -1346,6 +1410,14 @@ unsafe extern "system" fn wnd_proc(
                 let _ = KillTimer(Some(hwnd), PEEK_EVENT_TIMER_ID);
                 state.peek_timer_active = false;
                 if state.ui.check_event_peek_expired() {
+                    state.begin_transition();
+                }
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == AGENT_EXPIRY_TIMER_ID => {
+                let changed = state.ui.prune_agents();
+                state.sync_agent_timer();
+                if changed {
                     state.begin_transition();
                 }
                 return LRESULT(0);

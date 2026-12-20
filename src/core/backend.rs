@@ -26,6 +26,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEMOVE, WM_QUIT, WM_RBUTTONDOWN,
 };
 
+use crate::core::agents::{
+    run_agent_http_server, wake_agent_http_server, AgentAlertEvent, AgentKind, AgentState,
+    AGENT_HOOK_PORT,
+};
 use crate::core::weather::{fetch_weather, search_cities, CityResult, WeatherData};
 use crate::platform::battery::{details_sync, BatteryDetails, ComGuard};
 use crate::platform::bluetooth::{
@@ -112,6 +116,7 @@ pub enum BackendEvent {
         right: bool,
     },
     SettingsFileChanged,
+    AgentAlert(AgentAlertEvent),
     OutsideClick,
 }
 
@@ -155,6 +160,7 @@ pub enum BackendCommand {
     SampleMetricsOnce,
     SetSystemPolling(bool),
     SetExpanded(bool),
+    SimulateAgentAlert(AgentKind),
     Shutdown,
 }
 
@@ -298,6 +304,17 @@ impl BackendHandle {
                 overlap_monitor_worker(s, sd, hwnd_raw, primary_mon);
             }));
         }
+        {
+            let s = sink.clone();
+            let sd = Arc::clone(&shutdown);
+            threads.push(std::thread::spawn(move || {
+                run_agent_http_server(
+                    AGENT_HOOK_PORT,
+                    move |ev| s.emit(BackendEvent::AgentAlert(ev)),
+                    sd,
+                );
+            }));
+        }
 
         let hook_tid = Arc::new(AtomicU32::new(0));
         let hook_tid_clone = Arc::clone(&hook_tid);
@@ -387,6 +404,7 @@ impl BackendHandle {
         }
         let _ = self.media_tx.send(BackendCommand::Shutdown);
         let _ = self.status_tx.send(BackendCommand::Shutdown);
+        wake_agent_http_server(AGENT_HOOK_PORT);
         let tid = self.hook_thread_id.load(Ordering::Relaxed);
         if tid != 0 {
             unsafe {
@@ -1285,6 +1303,42 @@ fn status_metrics_worker(
                 BackendCommand::SampleMetricsOnce => {
                     push_metrics();
                     last_metrics = Instant::now();
+                }
+                BackendCommand::SimulateAgentAlert(kind) => {
+                    let s = sink.clone();
+                    let sd = Arc::clone(&shutdown);
+                    std::thread::spawn(move || {
+                        let session_id = format!("preview-{}", kind.label());
+                        s.emit(BackendEvent::AgentAlert(AgentAlertEvent {
+                            agent: kind.clone(),
+                            state: AgentState::Thinking,
+                            session_id: session_id.clone(),
+                            title: "bloom".to_string(),
+                            message: "Thinking…".to_string(),
+                        }));
+                        std::thread::sleep(Duration::from_millis(1500));
+                        if sd.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        s.emit(BackendEvent::AgentAlert(AgentAlertEvent {
+                            agent: kind.clone(),
+                            state: AgentState::Working,
+                            session_id: session_id.clone(),
+                            title: "bloom".to_string(),
+                            message: "Editing island_ui.rs…".to_string(),
+                        }));
+                        std::thread::sleep(Duration::from_millis(1600));
+                        if sd.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        s.emit(BackendEvent::AgentAlert(AgentAlertEvent {
+                            agent: kind,
+                            state: AgentState::Done,
+                            session_id,
+                            title: "bloom".to_string(),
+                            message: "Finished preview".to_string(),
+                        }));
+                    });
                 }
                 BackendCommand::RefreshNow
                 | BackendCommand::SetExpanded(true)

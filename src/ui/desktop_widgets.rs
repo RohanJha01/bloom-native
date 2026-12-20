@@ -38,10 +38,13 @@ pub const WM_APP_DESKTOP_WIDGET_RESET: u32 = WM_APP + 32;
 pub const WM_APP_DESKTOP_CALENDAR_HIDE: u32 = WM_APP + 33;
 pub const WM_APP_OPEN_SETTINGS: u32 = WM_APP + 34;
 pub const WM_APP_DESKTOP_WIDGET_RESIZED: u32 = WM_APP + 35;
+pub const WM_APP_DESKTOP_CALENDAR_SIMPLE_TOGGLE: u32 = WM_APP + 36;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WIN_W_DIP: f32 = 264.0;
 const WIN_H_DIP: f32 = 266.0;
+const SIMPLE_W_DIP: f32 = 216.0;
+const SIMPLE_H_DIP: f32 = 116.0;
 const CARD_PAD: f32 = 4.0;
 const CARD_RADIUS: f32 = 22.0;
 
@@ -52,6 +55,7 @@ const MENU_OPEN_SETTINGS: u32 = 2004;
 const MENU_SIZE_SMALL: u32 = 2005;
 const MENU_SIZE_MEDIUM: u32 = 2006;
 const MENU_SIZE_LARGE: u32 = 2007;
+const MENU_TOGGLE_SIMPLE: u32 = 2008;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CalHit {
@@ -105,12 +109,18 @@ impl DesktopCalendarState {
             * self.settings.desktop_calendar_scale.clamp(0.70, 1.60)
     }
 
+    fn dims_dip(&self) -> (f32, f32) {
+        if self.settings.desktop_calendar_simple {
+            (SIMPLE_W_DIP, SIMPLE_H_DIP)
+        } else {
+            (WIN_W_DIP, WIN_H_DIP)
+        }
+    }
+
     fn size_px(&self) -> (i32, i32) {
         let s = self.scale();
-        (
-            (WIN_W_DIP * s).round() as i32,
-            (WIN_H_DIP * s).round() as i32,
-        )
+        let (w_dip, h_dip) = self.dims_dip();
+        ((w_dip * s).round() as i32, (h_dip * s).round() as i32)
     }
 
     fn default_pos(&self) -> (i32, i32) {
@@ -180,49 +190,50 @@ impl DesktopCalendarState {
     }
 
     fn hit_test(&self, x: f32, y: f32) -> Option<CalHit> {
-        let cl = CARD_PAD + 16.0;
-        let cr = WIN_W_DIP - CARD_PAD - 16.0;
-        let prev_r = D2D_RECT_F {
-            left: cr - 44.0,
-            top: CARD_PAD + 12.0,
-            right: cr - 22.0,
-            bottom: CARD_PAD + 36.0,
-        };
-        let next_r = D2D_RECT_F {
-            left: cr - 22.0,
-            top: CARD_PAD + 12.0,
-            right: cr + 2.0,
-            bottom: CARD_PAD + 36.0,
-        };
-        if contains(prev_r, x, y) {
-            return Some(CalHit::PrevMonth);
-        }
-        if contains(next_r, x, y) {
-            return Some(CalHit::NextMonth);
-        }
-        if (self.cal_year, self.cal_month) != (self.today.0, self.today.1) {
-            let today_r = D2D_RECT_F {
-                left: cr - 92.0,
-                top: CARD_PAD + 14.0,
-                right: cr - 48.0,
-                bottom: CARD_PAD + 34.0,
+        let (w_dip, h_dip) = self.dims_dip();
+        if !self.settings.desktop_calendar_simple {
+            let cr = w_dip - CARD_PAD - 16.0;
+            let prev_r = D2D_RECT_F {
+                left: cr - 44.0,
+                top: CARD_PAD + 12.0,
+                right: cr - 22.0,
+                bottom: CARD_PAD + 36.0,
             };
-            if contains(today_r, x, y) {
-                return Some(CalHit::Today);
+            let next_r = D2D_RECT_F {
+                left: cr - 22.0,
+                top: CARD_PAD + 12.0,
+                right: cr + 2.0,
+                bottom: CARD_PAD + 36.0,
+            };
+            if contains(prev_r, x, y) {
+                return Some(CalHit::PrevMonth);
+            }
+            if contains(next_r, x, y) {
+                return Some(CalHit::NextMonth);
+            }
+            if (self.cal_year, self.cal_month) != (self.today.0, self.today.1) {
+                let today_r = D2D_RECT_F {
+                    left: cr - 92.0,
+                    top: CARD_PAD + 14.0,
+                    right: cr - 48.0,
+                    bottom: CARD_PAD + 34.0,
+                };
+                if contains(today_r, x, y) {
+                    return Some(CalHit::Today);
+                }
             }
         }
         if !self.settings.desktop_widgets_locked {
             let resize_r = D2D_RECT_F {
-                left: WIN_W_DIP - CARD_PAD - 20.0,
-                top: WIN_H_DIP - CARD_PAD - 20.0,
-                right: WIN_W_DIP - CARD_PAD,
-                bottom: WIN_H_DIP - CARD_PAD,
+                left: w_dip - CARD_PAD - 20.0,
+                top: h_dip - CARD_PAD - 20.0,
+                right: w_dip - CARD_PAD,
+                bottom: h_dip - CARD_PAD,
             };
             if contains(resize_r, x, y) {
                 return Some(CalHit::ResizeHandle);
             }
         }
-        let _ = cl;
         None
     }
 
@@ -262,11 +273,6 @@ impl DesktopCalendarState {
             };
             let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_LOCK as usize, lock_label);
 
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let cur_s = self.settings.desktop_calendar_scale;
-            let is_small = cur_s < 0.90;
-            let is_large = cur_s > 1.15;
-            let is_med = !is_small && !is_large;
             let flag = |active: bool| {
                 if active {
                     MF_STRING | MF_CHECKED
@@ -274,6 +280,17 @@ impl DesktopCalendarState {
                     MF_STRING
                 }
             };
+            let _ = AppendMenuW(
+                menu,
+                flag(self.settings.desktop_calendar_simple),
+                MENU_TOGGLE_SIMPLE as usize,
+                w!("Simple View (Day && Date)"),
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let cur_s = self.settings.desktop_calendar_scale;
+            let is_small = cur_s < 0.90;
+            let is_large = cur_s > 1.15;
+            let is_med = !is_small && !is_large;
             let _ = AppendMenuW(
                 menu,
                 flag(is_small),
@@ -329,6 +346,7 @@ impl DesktopCalendarState {
 
             let msg = match selected.0 as u32 {
                 MENU_TOGGLE_LOCK => WM_APP_DESKTOP_WIDGET_LOCK_TOGGLE,
+                MENU_TOGGLE_SIMPLE => WM_APP_DESKTOP_CALENDAR_SIMPLE_TOGGLE,
                 MENU_SIZE_SMALL => {
                     self.pending_saved_scale = Some(0.80);
                     WM_APP_DESKTOP_WIDGET_RESIZED
@@ -388,7 +406,8 @@ impl DesktopWidgetManager {
             let scale_changed = (cal.dpi - dpi).abs() > 0.1
                 || (cal.settings.scale - settings.scale).abs() > 0.005
                 || (cal.settings.desktop_calendar_scale - settings.desktop_calendar_scale).abs()
-                    > 0.005;
+                    > 0.005
+                || cal.settings.desktop_calendar_simple != settings.desktop_calendar_simple;
             let pos_reset = settings.desktop_calendar_x.is_none()
                 && settings.desktop_calendar_y.is_none()
                 && (cal.settings.desktop_calendar_x.is_some()
@@ -491,8 +510,13 @@ fn create_calendar_widget(
     let ui_scale = settings.scale.clamp(0.80, 1.30);
     let cal_scale = settings.desktop_calendar_scale.clamp(0.70, 1.60);
     let scale = (dpi / 96.0) * ui_scale * cal_scale;
-    let w_px = (WIN_W_DIP * scale).round() as i32;
-    let h_px = (WIN_H_DIP * scale).round() as i32;
+    let (w_dip, h_dip) = if settings.desktop_calendar_simple {
+        (SIMPLE_W_DIP, SIMPLE_H_DIP)
+    } else {
+        (WIN_W_DIP, WIN_H_DIP)
+    };
+    let w_px = (w_dip * scale).round() as i32;
+    let h_px = (h_dip * scale).round() as i32;
     let work = primary_work_area();
     let default_x = (work.right - w_px - (24.0 * scale).round() as i32).max(work.left);
     let default_y = work.top + (56.0 * scale).round() as i32;
@@ -582,11 +606,16 @@ fn draw_calendar_widget(
 ) -> windows::core::Result<()> {
     let palette = settings.resolve_palette();
     let (br, bg, bb) = palette.bg_rgb;
+    let (w_dip, h_dip) = if settings.desktop_calendar_simple {
+        (SIMPLE_W_DIP, SIMPLE_H_DIP)
+    } else {
+        (WIN_W_DIP, WIN_H_DIP)
+    };
     let card_r = D2D_RECT_F {
         left: CARD_PAD,
         top: CARD_PAD,
-        right: WIN_W_DIP - CARD_PAD,
-        bottom: WIN_H_DIP - CARD_PAD,
+        right: w_dip - CARD_PAD,
+        bottom: h_dip - CARD_PAD,
     };
     let card_rr = D2D1_ROUNDED_RECT {
         rect: card_r,
@@ -663,6 +692,105 @@ fn draw_calendar_widget(
 
         let cl = card_r.left + 16.0;
         let cr = card_r.right - 16.0;
+
+        if settings.desktop_calendar_simple {
+            let dow_mon = {
+                let first = first_weekday_monday(today.0, today.1);
+                (first + today.2.saturating_sub(1)) % 7
+            };
+            let weekday = match dow_mon {
+                0 => "MONDAY",
+                1 => "TUESDAY",
+                2 => "WEDNESDAY",
+                3 => "THURSDAY",
+                4 => "FRIDAY",
+                5 => "SATURDAY",
+                _ => "SUNDAY",
+            };
+            let accent_b = ctx.CreateSolidColorBrush(&palette.accent, None)?;
+            let day_u16: Vec<u16> = today.2.to_string().encode_utf16().collect();
+            let wd_u16: Vec<u16> = weekday.encode_utf16().collect();
+            let mo_u16: Vec<u16> = month_name(today.1).encode_utf16().collect();
+
+            // Left: big date number
+            ctx.DrawText(
+                &day_u16,
+                &tf.timer_big,
+                &D2D_RECT_F {
+                    left: cl,
+                    top: card_r.top + 8.0,
+                    right: cl + 76.0,
+                    bottom: card_r.bottom - 8.0,
+                },
+                &fg_b,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+            // Right: weekday + month
+            let tx_l = cl + 82.0;
+            ctx.DrawText(
+                &wd_u16,
+                &tf.small,
+                &D2D_RECT_F {
+                    left: tx_l,
+                    top: card_r.top + 28.0,
+                    right: cr,
+                    bottom: card_r.top + 52.0,
+                },
+                &accent_b,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+            ctx.DrawText(
+                &mo_u16,
+                &tf.heading,
+                &D2D_RECT_F {
+                    left: tx_l,
+                    top: card_r.top + 48.0,
+                    right: cr,
+                    bottom: card_r.top + 78.0,
+                },
+                &fg_b,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                DWRITE_MEASURING_MODE_NATURAL,
+            );
+            if (hovered_widget || resizing) && !settings.desktop_widgets_locked {
+                let grip_alpha = if resizing || hovered == Some(CalHit::ResizeHandle) {
+                    0.78
+                } else {
+                    0.34
+                };
+                let grip_b =
+                    ctx.CreateSolidColorBrush(&with_alpha(palette.text, grip_alpha), None)?;
+                ctx.DrawLine(
+                    windows_numerics::Vector2 {
+                        X: card_r.right - 15.0,
+                        Y: card_r.bottom - 7.5,
+                    },
+                    windows_numerics::Vector2 {
+                        X: card_r.right - 7.5,
+                        Y: card_r.bottom - 15.0,
+                    },
+                    &grip_b,
+                    1.25,
+                    None,
+                );
+                ctx.DrawLine(
+                    windows_numerics::Vector2 {
+                        X: card_r.right - 10.5,
+                        Y: card_r.bottom - 7.5,
+                    },
+                    windows_numerics::Vector2 {
+                        X: card_r.right - 7.5,
+                        Y: card_r.bottom - 10.5,
+                    },
+                    &grip_b,
+                    1.25,
+                    None,
+                );
+            }
+            return Ok(());
+        }
 
         // Header: Month Year + optional Today pill + < > navigation
         let title: Vec<u16> = format!("{} {}", month_name(month), year)

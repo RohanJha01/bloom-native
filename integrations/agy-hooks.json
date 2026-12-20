@@ -1,0 +1,49 @@
+{
+  "bloom-notch-alerts": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "curl -sS --max-time 1 -X POST http://127.0.0.1:47832/agent -H \"Content-Type: application/json\" --data-binary @- || echo {}",
+        "timeout": 3
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "curl -sS --max-time 1 -X POST http://127.0.0.1:47832/agent -H \"Content-Type: application/json\" --data-binary @- || echo {}",
+        "timeout": 3
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl -sS --max-time 1 -X POST http://127.0.0.1:47832/agent -H \"Content-Type: application/json\" --data-binary @- || echo {}",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl -sS --max-time 1 -X POST http://127.0.0.1:47832/agent -H \"Content-Type: application/json\" --data-binary @- || echo {}",
+            "timeout": 3
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "curl -sS --max-time 1 -X POST http://127.0.0.1:47832/agent -H \"Content-Type: application/json\" --data-binary @- || echo {}",
+        "timeout": 3
+      }
+    ]
+  }
+}

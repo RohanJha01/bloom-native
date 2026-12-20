@@ -2167,3 +2167,136 @@ pub fn draw_sliders_overlay_icon(
     }
     Ok(())
 }
+
+pub fn draw_agent_icon(
+    factory: &ID2D1Factory1,
+    ctx: &ID2D1DeviceContext,
+    cx: f32,
+    cy: f32,
+    size: f32,
+    kind: &crate::core::agents::AgentKind,
+    color: D2D1_COLOR_F,
+) -> Result<()> {
+    use crate::core::agents::AgentKind;
+    let b = brush(ctx, color)?;
+    let stroke = round_stroke(factory)?;
+    let r = size * 0.5;
+    unsafe {
+        match kind {
+            AgentKind::Claude => {
+                // Crisp 8-ray starburst mark
+                for i in 0..8 {
+                    let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
+                    let (s, c) = angle.sin_cos();
+                    let inner = r * 0.22;
+                    let outer = if i % 2 == 0 { r * 0.92 } else { r * 0.74 };
+                    ctx.DrawLine(
+                        Vector2 {
+                            X: cx + c * inner,
+                            Y: cy + s * inner,
+                        },
+                        Vector2 {
+                            X: cx + c * outer,
+                            Y: cy + s * outer,
+                        },
+                        &b,
+                        (size * 0.12).max(1.25),
+                        &stroke,
+                    );
+                }
+            }
+            AgentKind::Codex => {
+                // Terminal prompt `>_`
+                let geom = factory.CreatePathGeometry()?;
+                let sink = geom.Open()?;
+                sink.BeginFigure(
+                    Vector2 {
+                        X: cx - r * 0.65,
+                        Y: cy - r * 0.48,
+                    },
+                    D2D1_FIGURE_BEGIN_HOLLOW,
+                );
+                sink.AddLine(Vector2 {
+                    X: cx - r * 0.05,
+                    Y: cy,
+                });
+                sink.AddLine(Vector2 {
+                    X: cx - r * 0.65,
+                    Y: cy + r * 0.48,
+                });
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                sink.Close()?;
+                ctx.DrawGeometry(&geom, &b, (size * 0.12).max(1.3), &stroke);
+                ctx.DrawLine(
+                    Vector2 {
+                        X: cx + r * 0.08,
+                        Y: cy + r * 0.48,
+                    },
+                    Vector2 {
+                        X: cx + r * 0.72,
+                        Y: cy + r * 0.48,
+                    },
+                    &b,
+                    (size * 0.12).max(1.3),
+                    &stroke,
+                );
+            }
+            AgentKind::OpenCode => {
+                // Angle brackets `<>`
+                for dir in [-1.0f32, 1.0] {
+                    let geom = factory.CreatePathGeometry()?;
+                    let sink = geom.Open()?;
+                    sink.BeginFigure(
+                        Vector2 {
+                            X: cx + dir * r * 0.28,
+                            Y: cy - r * 0.50,
+                        },
+                        D2D1_FIGURE_BEGIN_HOLLOW,
+                    );
+                    sink.AddLine(Vector2 {
+                        X: cx + dir * r * 0.76,
+                        Y: cy,
+                    });
+                    sink.AddLine(Vector2 {
+                        X: cx + dir * r * 0.28,
+                        Y: cy + r * 0.50,
+                    });
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    sink.Close()?;
+                    ctx.DrawGeometry(&geom, &b, (size * 0.12).max(1.3), &stroke);
+                }
+            }
+            AgentKind::Antigravity | AgentKind::Custom(_) => {
+                // Crisp 4-point sparkle star
+                let geom = factory.CreatePathGeometry()?;
+                let sink = geom.Open()?;
+                let o = r * 0.94;
+                let k = r * 0.22;
+                sink.BeginFigure(Vector2 { X: cx, Y: cy - o }, D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddLine(Vector2 {
+                    X: cx + k,
+                    Y: cy - k,
+                });
+                sink.AddLine(Vector2 { X: cx + o, Y: cy });
+                sink.AddLine(Vector2 {
+                    X: cx + k,
+                    Y: cy + k,
+                });
+                sink.AddLine(Vector2 { X: cx, Y: cy + o });
+                sink.AddLine(Vector2 {
+                    X: cx - k,
+                    Y: cy + k,
+                });
+                sink.AddLine(Vector2 { X: cx - o, Y: cy });
+                sink.AddLine(Vector2 {
+                    X: cx - k,
+                    Y: cy - k,
+                });
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.Close()?;
+                ctx.FillGeometry(&geom, &b, None);
+            }
+        }
+    }
+    Ok(())
+}

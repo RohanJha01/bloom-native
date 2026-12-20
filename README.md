@@ -66,6 +66,20 @@ cargo test --locked --lib
 
 Settings are stored at `%APPDATA%\bloom\settings.json` as a flat JSON object of `bloom-`-prefixed keys. Changes made in the native Settings window or directly in the JSON file sync live.
 
+## AI Agent Alerts (Antigravity, Claude Code, Codex, OpenCode)
+
+Bloom Native runs a tiny zero-dependency localhost hook server on **`http://127.0.0.1:47832/agent`** (completely idle when unused). It accepts:
+
+- **Antigravity (AGY)** raw lifecycle hooks (`integrations/agy-hooks.json` → place in `~/.gemini/config/hooks.json` or `.agents/hooks.json`)
+- **Claude Code** raw hooks (`integrations/claude-hooks.json` → merge into `~/.claude/settings.json`)
+- **Custom / Codex / OpenCode** JSON payloads (or `integrations/bloom-agent.ps1`):
+
+```json
+{ "agent": "codex", "state": "thinking", "title": "my-repo", "message": "Planning changes…" }
+```
+
+Valid states: `thinking`, `working`, `waiting`, `done`, `error`, `idle`. You can preview live animations anytime from **Settings → Notch → Agent Alerts → Test AGY / Test Claude**.
+
 ## Credits & License
 
 This project is a **100% native Rust rewrite** inspired by the original **[Bloom](https://github.com/little-systems/bloom)** ([bloom.sehaz.space](https://bloom.sehaz.space)) by **sehaz** (`SehajveerSingh2005`).
